@@ -1,20 +1,9 @@
 <p align="center">
-  <img src="art/banner.png" alt="RMH Loader: frida mod loader for Quest, right on the headset" width="100%">
-</p>
-
-<p align="center">
-  <a href="https://github.com/swap764/rmh-quest/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/swap764/rmh-quest?style=for-the-badge&logo=github&label=release&color=4f6fd8"></a>
-  <a href="https://github.com/swap764/rmh-quest/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/swap764/rmh-quest/total?style=for-the-badge&logo=android&color=8a63c9"></a>
-  <a href="https://github.com/swap764/rmh-quest/releases"><img alt="latest beta" src="https://img.shields.io/github/v/release/swap764/rmh-quest?include_prereleases&style=for-the-badge&logo=github&label=beta&color=b07ad6"></a>
-  <a href="https://github.com/swap764/rmh-quest/releases/latest"><img alt="release date" src="https://img.shields.io/github/release-date/swap764/rmh-quest?style=for-the-badge&label=released&color=3d8fb8"></a>
-  <a href="https://github.com/swap764/rmh-quest/commits/main"><img alt="last commit" src="https://img.shields.io/github/last-commit/swap764/rmh-quest/main?style=for-the-badge&color=5b8f7a"></a>
-  <br>
-  <img alt="Meta Quest" src="art/badges/quest.svg">
-  <img alt="Android arm64" src="art/badges/android.svg">
-  <img alt="frida 17.x" src="art/badges/frida.svg">
-  <img alt="root optional" src="art/badges/root.svg">
-  <a href="https://github.com/swap764/rmh-quest"><img alt="repo size" src="https://img.shields.io/github/repo-size/swap764/rmh-quest?style=for-the-badge&color=7a6fa8"></a>
-</p>
+  <a href="https://github.com/swap764/rmh-quest/releases/latest"></a>
+  <a href="https://github.com/swap764/rmh-quest/releases"></a>
+  <a href="https://github.com/swap764/rmh-quest/releases"></a>
+  <a href="https://github.com/swap764/rmh-quest/releases/latest"></a>
+  <a href="https://github.com/swap764/rmh-quest/commits/main"></a>
 
 <p align="center">
   <b><a href="https://github.com/swap764/rmh-quest/releases/latest/download/rmhloader.apk">Download rmhloader.apk</a></b>
