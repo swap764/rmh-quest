@@ -11,8 +11,13 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -32,6 +37,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
@@ -98,6 +104,9 @@ public class MainActivity extends Activity {
     ScrollView tabScroll;
     LinearLayout gameList;
     TextView statusView, logView, miniLog;
+    TextView libCountView, libFooter, detailChip;
+    View pinkNavSel;
+    boolean libExpanded, moreOpen;
     Map<String, float[]> C;               // colors the widgets were built with
 
     final Runnable poll = new Runnable() {
@@ -139,11 +148,11 @@ public class MainActivity extends Activity {
         appLook = MenuCfg.parse(look, dev.rmhloader.Settings.prefs(this).getString("applook", "{}"));
         globalCfg = MenuCfg.parse(look, dev.rmhloader.Settings.globalLook(this));
         st = new AppStyle(appLook.root);
-        String introBg = null, introPack = null;
-        if (!dev.rmhloader.Settings.prefs(this).getBoolean("m3xIntro", false)) {
-            introBg = st.bg(); introPack = st.sfxPack();
-            st.put("appBg", "material"); st.put("sfxPack", "material");
-            dev.rmhloader.Settings.prefs(this).edit().putBoolean("m3xIntro", true).apply();
+        // one-time switch to the RMH Loader pink look (existing installs kept their old dark / teal choices)
+        if (!dev.rmhloader.Settings.prefs(this).getBoolean("rmhPinkIntro", false)) {
+            st.put("appTheme", "rmh"); st.put("mode", "light"); st.put("nav", "top");
+            st.put("appBg", "material"); st.put("design", "m3"); st.put("swIcons", false);
+            dev.rmhloader.Settings.prefs(this).edit().putBoolean("rmhPinkIntro", true).apply();
             appLookChanged(false);
         }
         sfx = new UiSfx(this);
@@ -153,12 +162,6 @@ public class MainActivity extends Activity {
         if (b == null && !st.boot().equals("off")) showBoot(true);
         else configureSfx(false);
         bg.execute(() -> { try { startup(); } finally { ui.post(this::bootReady); } });
-        if (introBg != null && !(introBg.equals("material") && introPack.equals("material"))) {
-            final String ob = introBg, op = introPack;
-            ui.postDelayed(() -> snack("New: Material shapes background + Material sounds", "Undo", () -> {
-                st.put("appBg", ob); st.put("sfxPack", op); styleChanged(true);
-            }), 3500);
-        }
     }
 
     @Override protected void onResume() {
@@ -1127,6 +1130,7 @@ public class MainActivity extends Activity {
 
     /** a big surface: tonal M3 card, or a Liquid Glass panel that blurs the animated background under it */
     void pane(View v, float radiusDp) {
+        if (pinkUi()) { v.setBackground(pk(0xFFFFFDFE, radiusDp, 0xFFF5E0EB, 1)); v.setClipToOutline(false); return; }
         float r = dp(radiusDp * st.corners());
         if (st.glass()) {
             v.setBackground(new Glass.Pane(Glass.radii(r), m3("surfaceContainerHigh", 0.15f + 0.75f * st.glassTint()), getResources().getDisplayMetrics().density));
@@ -1294,6 +1298,7 @@ public class MainActivity extends Activity {
 
     /** M3 button: primary = filled (primary / onPrimary), otherwise tonal (secondaryContainer / onSecondaryContainer). pill shaped */
     TextView button(String label, boolean primary, View.OnClickListener l, boolean action) {
+        if (pinkUi()) return pkFlatButton(label, null, primary ? 1 : 0, l, action);
         int bg = primary ? m3("primary") : m3("secondaryContainer"), fg = primary ? m3("onPrimary") : m3("onSecondaryContainer");
         if (st.glass() && !primary) fg = m3("onSurface");
         TextView b = type(label, "labelLarge", fg);
@@ -1314,6 +1319,11 @@ public class MainActivity extends Activity {
 
     /** destructive action: filled error */
     TextView dangerButton(String label, View.OnClickListener l) {
+        if (pinkUi()) {
+            TextView b = pkFlatButton(label, null, 2, l, true);
+            b.setOnClickListener(v -> { sfx.play("delete"); if (l != null) l.onClick(v); });
+            return b;
+        }
         TextView b = button(label, false, l, true);
         b.setBackground(ripple(st.glass() ? glassFill(0, 22) : rr(m3("errorContainer"), 22), m3("onErrorContainer")));
         b.setTextColor(st.glass() ? m3("error") : m3("onErrorContainer"));
@@ -1324,6 +1334,7 @@ public class MainActivity extends Activity {
 
     /** M3 outlined button */
     TextView outlinedButton(String label, View.OnClickListener l, boolean action) {
+        if (pinkUi()) return pkFlatButton(label, null, 3, l, action);
         TextView b = button(label, false, l, action);
         GradientDrawable g = st.glass() ? glassFill(0, 22) : rr(0, 22);
         if (!st.glass()) g.setStroke(dp(1), m3("outline"));
@@ -1335,6 +1346,12 @@ public class MainActivity extends Activity {
 
     /** M3 section header: title-small in primary */
     View section(String title) {
+        if (pinkUi()) {
+            TextView t = text(title, 15, PK_ROSE_D);
+            t.setTypeface(st.emphasized());
+            t.setPadding(dp(4), dp(18), 0, dp(6));
+            return t;
+        }
         TextView t = type(title, "titleSmall", m3("primary"));
         t.setPadding(dp(4), dp(20), 0, dp(6));
         return t;
@@ -1343,6 +1360,20 @@ public class MainActivity extends Activity {
     /** M3 list item: label on the left, control on the right, surfaceContainer card */
     LinearLayout row(String label, View control) {
         LinearLayout r = new AdaptiveRow(dp(520));
+        if (pinkUi()) {
+            r.setBackground(rr(0xFFFFF7FB, 12));
+            r.setPadding(dp(16), Math.round(dp(8) * st.density()), dp(12), Math.round(dp(8) * st.density()));
+            r.setMinimumHeight(Math.round(dp(48) * st.density()));
+            r.setTag("row");
+            TextView l = text(label, 15, PK_INK);
+            l.setTypeface(medium());
+            r.addView(l, lp(0, -2, 0.45f));
+            r.addView(control, lp(0, -2, 0.55f));
+            LinearLayout.LayoutParams p = lp(-1, -2, 0);
+            p.setMargins(0, dp(5), 0, 0);
+            r.setLayoutParams(p);
+            return r;
+        }
         r.setBackground(rr(m3("surfaceContainerHigh"), 12));
         r.setPadding(dp(20), Math.round(dp(6) * st.density()), dp(14), Math.round(dp(6) * st.density()));
         r.setMinimumHeight(Math.round(dp(60) * st.density()));
@@ -1360,10 +1391,12 @@ public class MainActivity extends Activity {
     View checkbox(boolean on, String desc, java.util.function.Consumer<Boolean> set) {
         LinearLayout box = hbox();
         box.setGravity(Gravity.CENTER_VERTICAL);
-        Widgets.Switch sw = new Widgets.Switch(this, S, on, st.glass(), st.swIcons(), st.motion() ? st.bounce() : 0, st.motion() ? st.motionSpeed() : 4);
-        box.addView(sw, new LinearLayout.LayoutParams(dp(st.glass() ? 58 : 52), dp(st.glass() ? 30 : 32)));
+        boolean pk = pinkUi();
+        Widgets.Switch sw = pk ? new Widgets.Switch(this, S, on, false, false, st.motion() ? st.bounce() : 0, st.motion() ? st.motionSpeed() : 4, true)
+                : new Widgets.Switch(this, S, on, st.glass(), st.swIcons(), st.motion() ? st.bounce() : 0, st.motion() ? st.motionSpeed() : 4);
+        box.addView(sw, new LinearLayout.LayoutParams(dp(pk ? 42 : st.glass() ? 58 : 52), dp(pk ? 24 : st.glass() ? 30 : 32)));
         if (desc != null) {
-            TextView d = text(desc, 13, m3("onSurfaceVariant"));
+            TextView d = text(desc, 13, pk ? PK_MUTED : m3("onSurfaceVariant"));
             d.setPadding(dp(14), 0, 0, 0);
             box.addView(d, lp(0, -2, 1));
         }
@@ -1380,11 +1413,24 @@ public class MainActivity extends Activity {
         box.setGravity(Gravity.CENTER_VERTICAL);
         double q = Math.pow(10, decimals);
         int steps = Math.max(1, (int) Math.round((max - min) * q));
-        Widgets.Slider sb = new Widgets.Slider(this, S, (float) ((value - min) / (max - min)), st.glass(), st.motion() ? st.bounce() : 0, st.motion() ? st.motionSpeed() : 4);
-        TextView val = text(fmt(value, decimals), 14, m3("onSurfaceVariant"));
-        val.setGravity(Gravity.END);
-        box.addView(sb, lp(0, dp(44), 1));
-        box.addView(val, lp(dp(60), -2, 0));
+        boolean pk = pinkUi();
+        Widgets.Slider sb = pk ? new Widgets.Slider(this, S, (float) ((value - min) / (max - min)), false, st.motion() ? st.bounce() : 0, st.motion() ? st.motionSpeed() : 4, true)
+                : new Widgets.Slider(this, S, (float) ((value - min) / (max - min)), st.glass(), st.motion() ? st.bounce() : 0, st.motion() ? st.motionSpeed() : 4);
+        TextView val = text(fmt(value, decimals), pk ? 13.5f : 14, pk ? PK_MUTED : m3("onSurfaceVariant"));
+        if (pk) {
+            val.setGravity(Gravity.CENTER);
+            val.setTypeface(medium());
+            val.setBackground(rr(0xFFF9F2F6, 10));
+            val.setPadding(dp(12), 0, dp(12), 0);
+            val.setMinWidth(dp(56));
+            val.setMinHeight(dp(30));
+            box.addView(val, new LinearLayout.LayoutParams(-2, dp(30)));
+            box.addView(sb, lp(0, dp(36), 1));
+        } else {
+            val.setGravity(Gravity.END);
+            box.addView(sb, lp(0, dp(44), 1));
+            box.addView(val, lp(dp(60), -2, 0));
+        }
         final double[] lastV = {value};
         sb.onChange = f -> {
             int step = (int) Math.round(f * steps);
@@ -1432,16 +1478,950 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    // ================================================================ RMH Loader pink dashboard look
+    static final int PK_INK = 0xFF392334, PK_MUTED = 0xFF755665, PK_ROSE = 0xFFA43368, PK_ROSE_D = 0xFF972D60,
+            PK_DEEP = 0xFF8D2759, PK_WARN = 0xFF8C531F;
+    static final int[] PK_GRAD = {0xFF943165, 0xFFB23B73};
+    static final String[] PK_NAV = {"Games", "Tools", "Logs", "Look", "Store", "Soundboard", "Updates"};
+    static final String[] PK_ICONS = {"games", "wrench", "article", "palette", "store", "music", "sync"};
+
+    /** the light-pink RMH Loader dashboard (the default look; other themes / glass / dark keep the M3 layout) */
+    boolean pinkUi() { return st.theme().equals("rmh") && st.mode().equals("light") && !st.glass(); }
+
+    GradientDrawable pk(int color, float rdp, int stroke, int swdp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(rdp));
+        if (stroke != 0) d.setStroke(Math.max(1, dp(swdp)), stroke);
+        return d;
+    }
+
+    GradientDrawable pkGrad(float rdp, int[] colors) {
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, colors);
+        d.setCornerRadius(dp(rdp));
+        return d;
+    }
+
+    boolean sfxRecent() { return sfx != null && sfx.playedWithin(80); }
+
+    /** flat RMH button. kind 0 tonal (#F9F2F6), 1 rose gradient (white ink), 2 pale pink tonal (#F8E6F0), 3 white outlined */
+    TextView pkFlatButton(String label, String iconName, int kind, View.OnClickListener l, boolean action) {
+        TextView b = text(label, 14f, kind == 1 ? 0xFFFFFFFF : PK_ROSE_D);
+        b.setTypeface(st.emphasized());
+        b.setGravity(Gravity.CENTER);
+        b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        b.setMinHeight(dp(36));
+        b.setMinimumHeight(dp(36));
+        b.setPadding(dp(16), 0, dp(16), 0);
+        if (iconName != null) {
+            b.setCompoundDrawablesRelative(icon(iconName, kind == 1 ? 0xFFFFFFFF : PK_ROSE_D, 16), null, null, null);
+            b.setCompoundDrawablePadding(dp(7));
+            b.setPadding(dp(14), 0, dp(16), 0);
+        }
+        Drawable bg = kind == 1 ? pkGrad(18, PK_GRAD) : kind == 3 ? pk(0xFFFFFFFF, 18, 0xFFEFD5E1, 1) : rr(kind == 2 ? 0xFFF8E6F0 : 0xFFF9F2F6, 18);
+        if (kind == 1) bg = new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), bg, null);
+        b.setBackground(ripple(bg, kind == 1 ? 0xFFFFFFFF : PK_ROSE_D));
+        b.setClickable(true);
+        b.setFocusable(true);
+        b.setTag("btn");
+        if (l != null) b.setOnClickListener(v -> {
+            boolean played = sfxRecent();
+            l.onClick(v);
+            if (!played && !sfxRecent()) sfx.play("click");
+        });
+        pressMotion(b);
+        if (action && kind != 3) actions.add(b);
+        return b;
+    }
+
+    /** a clickable pill button (36dp high) with optional icon */
+    TextView pkPill(String label, String iconName, int kind, View.OnClickListener l) {
+        return pkFlatButton(label, iconName, kind, l, false);
+    }
+
+    /** pink search field: #FAF1F6 fill, pale border, muted hint */
+    EditText pkSearch(String hint, String text, int hDp) {
+        EditText q = new EditText(this);
+        q.setSingleLine(true);
+        q.setHint(hint);
+        q.setText(text);
+        q.setTextSize(14.5f * st.uiScale());
+        q.setTextColor(PK_INK);
+        q.setHintTextColor(PK_MUTED);
+        q.setTypeface(st.typeface(false));
+        q.setBackground(pk(0xFFFAF1F6, 10, 0xFFF3E3EC, 1));
+        q.setPadding(dp(12), 0, dp(12), 0);
+        q.setCompoundDrawablesRelative(icon("search", PK_MUTED, 16), null, null, null);
+        q.setCompoundDrawablePadding(dp(8));
+        q.setMinimumHeight(dp(hDp));
+        q.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(hDp), 0));
+        return q;
+    }
+
+    /** the white rounded navigation pill with logo, the 7 sections, Refresh and the Library / Plugins switch */
+    View pinkNavPill() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(19), dp(9), dp(12), dp(9));
+        row.setBackground(pk(0xFFFFFEFF, 31, 0xFFF7E4EE, 1));
+        LinearLayout.LayoutParams lpl = new LinearLayout.LayoutParams(dp(40), dp(40));
+        lpl.setMargins(0, 0, dp(15), 0);
+        row.addView(logoMark(40), lpl);
+        int activeTab = tab == 7 ? 7 : tab == 1 ? 1 : tab == 2 ? 4 : tab == 3 || tab == TAB_CUSTOMIZE ? 3 : tab == 4 || tab == 6 ? 2 : tab >= 5 && tab != 7 ? 1 : 0;
+        int[] toTab = {0, TAB_TOOLS, 4, 3, 2, 7, TAB_UPDATES};
+        for (int i = 0; i < PK_NAV.length; i++) {
+            boolean on = i == activeTab;
+            TextView b = text(PK_NAV[i], 17, on ? PK_DEEP : PK_MUTED);
+            b.setTypeface(on ? st.emphasized() : medium());
+            b.setGravity(Gravity.CENTER_VERTICAL);
+            b.setSingleLine(true);
+            b.setCompoundDrawablesRelative(icon(PK_ICONS[i], on ? PK_ROSE : PK_MUTED, 18), null, null, null);
+            b.setCompoundDrawablePadding(on ? dp(15) : dp(16));
+            b.setPadding(on ? dp(15) : dp(7), 0, on ? dp(22) : dp(7), 0);
+            b.setBackground(ripple(rr(on ? 0xFFF9DBEB : 0, 22), PK_ROSE));
+            final int k = toTab[i];
+            b.setOnClickListener(v -> goTab(k));
+            b.setTooltipText(PK_NAV[i]);
+            pressMotion(b);
+            if (on) pinkNavSel = b;
+            row.addView(b, new LinearLayout.LayoutParams(-2, dp(44)));
+        }
+        View sp = new View(this);
+        row.addView(sp, new LinearLayout.LayoutParams(0, 1, 1));
+        TextView refresh = text("Refresh", 14, PK_ROSE);
+        refresh.setTypeface(st.emphasized());
+        refresh.setGravity(Gravity.CENTER);
+        refresh.setSingleLine(true);
+        refresh.setCompoundDrawablesRelative(icon("refresh", PK_ROSE, 16), null, null, null);
+        refresh.setCompoundDrawablePadding(dp(8));
+        refresh.setPadding(dp(14), 0, dp(15), 0);
+        refresh.setBackground(ripple(pk(0xFFFFFEFF, 22, 0xFFEFD5E1, 1), PK_ROSE));
+        refresh.setOnClickListener(v -> {
+            if (!sfxRecent()) sfx.play("refresh");
+            logo = null; look.bitmaps.clear();
+            io.execute(this::scanGames);
+            if (tab == 2) loadStore();
+        });
+        pressMotion(refresh);
+        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-2, dp(42));
+        rl.setMargins(dp(8), 0, dp(6), 0);
+        row.addView(refresh, rl);
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        seg.setGravity(Gravity.CENTER_VERTICAL);
+        seg.setPadding(dp(10), dp(6), dp(10), dp(6));
+        seg.setBackground(pk(0xFFFFFFFF, 24, 0xFFF0DCE7, 1));
+        String[] segNames = {"Library", "Plugins"};
+        int cur = tab == 1 ? 1 : 0;
+        for (int i = 0; i < 2; i++) {
+            boolean on = i == cur;
+            TextView b = text(segNames[i], 14, on ? PK_ROSE_D : PK_MUTED);
+            b.setTypeface(on ? st.emphasized() : medium());
+            b.setGravity(Gravity.CENTER);
+            b.setSingleLine(true);
+            b.setPadding(dp(15), 0, dp(15), 0);
+            b.setBackground(ripple(rr(on ? 0xFFF7DCE9 : 0, 18), PK_ROSE));
+            final int k = i;
+            b.setOnClickListener(v -> goTab(k));
+            pressMotion(b);
+            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-2, dp(36));
+            if (i == 1) bl.setMargins(dp(2), 0, 0, 0);
+            seg.addView(b, bl);
+        }
+        row.addView(seg, new LinearLayout.LayoutParams(-2, dp(48)));
+        return row;
+    }
+
+    /** brand text right of the nav pill: RMH LOADER / BY XYRE */
+    View pinkBrand() {
+        LinearLayout b = vbox();
+        TextView t = text("RMH LOADER", 20, PK_INK);
+        t.setTypeface(st.emphasized());
+        t.setLetterSpacing(0.02f);
+        t.setSingleLine(true);
+        t.setIncludeFontPadding(false);
+        b.addView(t);
+        TextView s = text("BY XYRE", 10.5f, PK_ROSE);
+        s.setTypeface(st.emphasized());
+        s.setLetterSpacing(0.16f);
+        s.setSingleLine(true);
+        s.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-2, -2);
+        sl.setMargins(0, dp(1), 0, 0);
+        b.addView(s, sl);
+        return b;
+    }
+
+    /** the whole top row: scrolling white nav pill + brand text */
+    View pinkTopBar(HorizontalScrollView[] hsOut) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(32), dp(38), dp(31), 0);
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        hs.setClipToPadding(false);
+        hs.setFillViewport(true);
+        hs.addView(pinkNavPill(), new android.widget.FrameLayout.LayoutParams(-2, dp(62)));
+        hsOut[0] = hs;
+        row.addView(hs, new LinearLayout.LayoutParams(0, dp(62), 1f));
+        View brand = pinkBrand();
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-2, -2);
+        bl.setMargins(dp(19), 0, 0, 0);
+        row.addView(brand, bl);
+        return row;
+    }
+
+    /** the top progress bar shown while a scan / job runs */
+    View pinkProgress() {
+        topProgress = new LinearProgress();
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(3));
+        p.setMargins(0, dp(4), 0, 0);
+        return topProgress;
+    }
+
+    /** the hero header card for the current page: eyebrow, big title, subtitle and the blossom branch art */
+    View pinkHero() {
+        final String[][] info = {
+                {"VR MENU  /  GAMES", "Games", "Your game library and launch settings."},
+                {"VR MENU  /  STORE", "Store", "Plugins and mods for your games."},
+                {"VR MENU  /  LOOK", "Look", "The in-game menu theme and layout."},
+                {"VR MENU  /  LOGS", "Logs", "What the loader did and what it printed."},
+                {"VR MENU  /  TOOLS", "Tools", "Utilities for your headset and games."},
+                {"VR MENU  /  UPDATES", "Updates", "Keep RMH Loader up to date."}};
+        int activeGroup = tab == 7 || tab == 5 || tab == TAB_TOOLS || tab == 6 ? 4 : group(tab);
+        String[] h = info[activeGroup];
+        if (tab == 7) h = new String[]{"VR MENU  /  SOUNDBOARD", "Soundboard", "Drop sounds into your games."};
+        if (tab == 1) h = new String[]{"VR MENU  /  PLUGINS", "Plugins", "Extra features for your games."};
+        final FrameLayout f = new FrameLayout(this);
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{0xFFFFF6FB, 0xFFFDEDF4, 0xFFFBDDEB, 0xFFF8CFE3});
+        d.setCornerRadius(dp(26));
+        d.setStroke(Math.max(1, dp(1)), 0xFFFFF3F8);
+        f.setBackground(d);
+        f.setClipToOutline(true);
+        BlossomArt art = new BlossomArt(this);
+        FrameLayout.LayoutParams al = new FrameLayout.LayoutParams(dp(480), dp(148));
+        al.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        f.addView(art, al);
+        LinearLayout col = vbox();
+        col.setPadding(dp(30), dp(26), dp(30), 0);
+        TextView eye = text(h[0], 12.5f, PK_ROSE);
+        eye.setTypeface(st.emphasized());
+        eye.setLetterSpacing(0.10f);
+        eye.setIncludeFontPadding(false);
+        col.addView(eye);
+        TextView title = text(h[1], 42, PK_INK);
+        title.setTypeface(st.emphasized());
+        title.setLetterSpacing(-0.01f);
+        title.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-2, -2);
+        tl.setMargins(0, dp(4), 0, 0);
+        col.addView(title, tl);
+        TextView sub = text(h[2], 16.5f, PK_MUTED);
+        sub.setTypeface(st.typeface(false));
+        sub.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-2, -2);
+        sl.setMargins(0, dp(4), 0, 0);
+        col.addView(sub, sl);
+        f.addView(col, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.TOP));
+        f.setMinimumHeight(dp(157));
+        f.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
+        f.setTag("hero");
+        return f;
+    }
+
+    /** sub-tabs for pages with more than one screen, in the pink pill style */
+    View pinkSubTabs(int[] pages) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < pages.length; i++) {
+            final int pg = pages[i];
+            boolean on = pg == tab;
+            TextView b = text(TABS[pg], 13.5f, on ? PK_ROSE_D : PK_MUTED);
+            b.setTypeface(on ? st.emphasized() : medium());
+            b.setGravity(Gravity.CENTER);
+            b.setSingleLine(true);
+            b.setPadding(dp(16), 0, dp(16), 0);
+            b.setBackground(ripple(rr(on ? 0xFFF7DCE9 : 0, 17), PK_ROSE));
+            b.setOnClickListener(v -> goTab(pg));
+            pressMotion(b);
+            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-2, dp(34));
+            bl.setMargins(0, 0, dp(6), 0);
+            row.addView(b, bl);
+        }
+        return row;
+    }
+
+    /** the games page: hero, Library card on the left, game detail card on the right, all on the pink background */
+    View pinkGamesPage() {
+        LinearLayout col = vbox();
+        col.addView(pinkHero());
+        LinearLayout split = new AdaptiveRow(dp(700));
+        split.setGravity(Gravity.TOP);
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2);
+        sl.setMargins(0, dp(16), 0, 0);
+        split.setLayoutParams(sl);
+        col.addView(split);
+        // ---- Library card
+        LinearLayout left = vbox();
+        pane(left, 27);
+        left.setPadding(dp(21), dp(18), dp(21), dp(20));
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lt = text("Library", 20, PK_INK);
+        lt.setTypeface(st.emphasized());
+        lt.setIncludeFontPadding(false);
+        head.addView(lt, new LinearLayout.LayoutParams(0, -2, 1));
+        libCountView = text("", 14.5f, PK_MUTED);
+        libCountView.setTypeface(medium());
+        libCountView.setIncludeFontPadding(false);
+        head.addView(libCountView);
+        left.addView(head, new LinearLayout.LayoutParams(-1, dp(28)));
+        EditText q = pkSearch("Search games", search, 36);
+        q.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) { search = s.toString(); fillGameList(); }
+            public void afterTextChanged(Editable s) {}
+        });
+        LinearLayout.LayoutParams ql = new LinearLayout.LayoutParams(-1, dp(36));
+        ql.setMargins(0, dp(13), 0, dp(16));
+        left.addView(q, ql);
+        gameList = vbox();
+        gameList.setClipChildren(false);
+        left.addView(gameList);
+        libFooter = text("", 13.5f, PK_ROSE_D);
+        libFooter.setTypeface(medium());
+        libFooter.setPadding(dp(4), dp(10), dp(4), dp(2));
+        libFooter.setOnClickListener(v -> { if (!sfxRecent()) sfx.play("click"); libExpanded = !libExpanded; fillGameList(); });
+        pressMotion(libFooter);
+        left.addView(libFooter, new LinearLayout.LayoutParams(-2, -2));
+        fillGameList();
+        LinearLayout.LayoutParams ll = new LinearLayout.LayoutParams(-1, -2, 0.5f);
+        split.addView(left, ll);
+        View gap = new View(this);
+        split.addView(gap, new LinearLayout.LayoutParams(dp(17), 1));
+        // ---- detail card
+        View det = pinkDetail();
+        split.addView(det, new LinearLayout.LayoutParams(-1, -2, 1f));
+        return col;
+    }
+
+    /** the library list: first 6 rows by default, the footer expands it */
+    void fillGameList() {
+        if (gameList == null) return;
+        if (!pinkUi()) { fillGameListClassic(); return; }
+        gameList.removeAllViews();
+        rowOf.clear();
+        List<Game> snapshot;
+        synchronized (games) { snapshot = new ArrayList<>(games); }
+        if (libCountView != null) libCountView.setText(snapshot.size() + (snapshot.size() == 1 ? " game" : " games"));
+        if (libFooter != null) libFooter.setVisibility(View.GONE);
+        if (snapshot.isEmpty()) {
+            TextView em = text("No Unity il2cpp games found yet", 14, PK_MUTED);
+            em.setPadding(dp(4), dp(18), dp(4), dp(18));
+            gameList.addView(em);
+            return;
+        }
+        String s = search.trim().toLowerCase(Locale.US);
+        List<Game> match = new ArrayList<>();
+        for (Game g : snapshot) {
+            if (!s.isEmpty() && !g.label.toLowerCase(Locale.US).contains(s) && !g.ai.packageName.toLowerCase(Locale.US).contains(s)) continue;
+            match.add(g);
+        }
+        if (match.isEmpty()) {
+            TextView em = text("No game matches \"" + search + "\"", 14, PK_MUTED);
+            em.setPadding(dp(4), dp(18), dp(4), dp(18));
+            gameList.addView(em);
+            return;
+        }
+        int limit = libExpanded ? match.size() : Math.min(6, match.size());
+        for (int i = 0; i < limit; i++) {
+            Game g = match.get(i);
+            View row = gameRow(g);
+            rowOf.put(g.ai.packageName, row);
+            gameList.addView(row);
+        }
+        if (libFooter != null) {
+            libFooter.setVisibility(View.VISIBLE);
+            libFooter.setText(libExpanded ? "Show fewer games  ↑" : ("Showing 6 of " + match.size() + " games  →"));
+        }
+    }
+
+    View gameRow(Game g) {
+        if (!pinkUi()) return gameRowClassic(g);
+        boolean s = g == sel;
+        LinearLayout r = hbox();
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setBackground(ripple(rr(s ? 0xFFF9E4EF : 0, 24), PK_ROSE));
+        r.setPadding(dp(8), 0, dp(1), 0);
+        r.setMinimumHeight(dp(50));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+        rlp.setMargins(0, dp(2), 0, dp(2));
+        r.setLayoutParams(rlp);
+        FrameLayout box = new FrameLayout(this);
+        int sz = dp(40);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFFF7E9F1);
+        bg.setCornerRadii(new float[]{dp(12), dp(12), dp(12), dp(12), dp(12), dp(12), dp(12), dp(12)});
+        box.setBackground(bg);
+        box.setClipToOutline(true);
+        if (g.icon != null) {
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(g.icon);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            box.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+        } else {
+            TextView fb = text(g.label.isEmpty() ? "?" : g.label.substring(0, 1).toUpperCase(Locale.US), 18, PK_ROSE_D);
+            fb.setTypeface(st.emphasized());
+            fb.setGravity(Gravity.CENTER);
+            box.addView(fb, new FrameLayout.LayoutParams(-1, -1));
+        }
+        r.addView(box, new LinearLayout.LayoutParams(sz, sz));
+        LinearLayout tc = vbox();
+        tc.setPadding(dp(9), 0, dp(4), 0);
+        TextView name = text(g.label, 14, PK_INK);
+        name.setTypeface(st.emphasized());
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        name.setIncludeFontPadding(false);
+        tc.addView(name);
+        TextView stv = text(pinkStatusLine(g), 13, pinkStatusColor(g));
+        stv.setSingleLine(true);
+        stv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        stv.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams stl = new LinearLayout.LayoutParams(-2, -2);
+        stl.setMargins(0, dp(3), 0, 0);
+        tc.addView(stv, stl);
+        r.addView(tc, lp(0, -2, 1));
+        View star = iconView(g.fav ? "star" : "star_border", g.fav ? PK_ROSE_D : 0xFF8A6A79, 16);
+        star.setBackground(ripple(rr(0, 17), PK_ROSE));
+        star.setPadding(dp(8), dp(8), dp(8), dp(8));
+        star.setContentDescription(g.fav ? "Remove from favourites" : "Add to favourites");
+        star.setOnClickListener(v -> {
+            g.fav = !g.fav;
+            dev.rmhloader.Settings.setFavorite(this, g.ai.packageName, g.fav);
+            sfx.play(g.fav ? "on" : "off");
+            synchronized (games) { sortGames(games); }
+            reorderGames(g);
+            if (g == sel) refreshDetailHeader();
+        });
+        if (s) star.setBackground(ripple(rr(0xFFF9E4EF, 17), PK_ROSE));
+        r.addView(star, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        r.setOnClickListener(v -> { if (!sfxRecent()) sfx.play("click"); select(g); });
+        pressMotion(r);
+        // the star stays the last child: reorderGames() animates around it
+        return r;
+    }
+
+    String pinkStatusText(Game g) {
+        if (g.injected) return "Menu loaded";
+        if (g.running) return "Running";
+        if (g.bridge.equals("fresh") || g.bridge.equals("ok")) return "Bridge fresh";
+        if (g.bridge.equals("stale")) return "Bridge stale";
+        if (g.bridge.equals("missing")) return "No bridge";
+        if (g.bridge.equals("unknown") || g.bridge.equals("?")) return rootOk ? "Bridge unknown" : "No root";
+        return "Bridge " + g.bridge;
+    }
+
+    int pinkStatusColor(Game g) {
+        if (g.injected || g.running) return 0xFF1F7A4D;
+        if (g.bridge.equals("stale") || g.bridge.equals("missing")) return PK_WARN;
+        return PK_MUTED;
+    }
+
+    String pinkStatusLine(Game g) {
+        if (g.patched && g.outdated) return "Repatch needed · " + pinkStatusText(g);
+        if (g.patched && !rootOk) return "Patched (no root) · " + pinkStatusText(g);
+        return pinkStatusText(g);
+    }
+
+    /** the right-hand game detail card */
+    View pinkDetail() {
+        LinearLayout d = vbox();
+        pane(d, 27);
+        d.setPadding(dp(20), dp(21), dp(20), dp(20));
+        if (sel == null) {
+            LinearLayout em = vbox();
+            em.setGravity(Gravity.CENTER);
+            em.setPadding(0, dp(40), 0, dp(40));
+            TextView e1 = text("Pick a game", 20, PK_INK);
+            e1.setTypeface(st.emphasized());
+            e1.setGravity(Gravity.CENTER);
+            TextView e2 = text("Select a game from your library to see its launch options.", 14, PK_MUTED);
+            e2.setGravity(Gravity.CENTER);
+            e2.setPadding(dp(20), dp(6), dp(20), 0);
+            em.addView(e1);
+            em.addView(e2);
+            d.addView(em);
+            return d;
+        }
+        Game g = sel;
+        // ---- header: 64dp icon, name + package, status chip
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.HORIZONTAL);
+        hero.setGravity(Gravity.TOP);
+        FrameLayout box = new FrameLayout(this);
+        GradientDrawable ibg = new GradientDrawable();
+        ibg.setColor(0xFFF7E9F1);
+        ibg.setCornerRadius(dp(15));
+        box.setBackground(ibg);
+        box.setClipToOutline(true);
+        if (g.icon != null) {
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(g.icon);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            box.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+        } else {
+            TextView fb = text(g.label.isEmpty() ? "?" : g.label.substring(0, 1).toUpperCase(Locale.US), 26, PK_ROSE_D);
+            fb.setTypeface(st.emphasized());
+            fb.setGravity(Gravity.CENTER);
+            box.addView(fb, new FrameLayout.LayoutParams(-1, -1));
+        }
+        hero.addView(box, new LinearLayout.LayoutParams(dp(64), dp(64)));
+        LinearLayout ht = vbox();
+        ht.setPadding(dp(16), dp(4), dp(8), 0);
+        TextView t = text(g.label, 29, PK_INK);
+        t.setTypeface(st.emphasized());
+        t.setLetterSpacing(-0.01f);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setIncludeFontPadding(false);
+        ht.addView(t);
+        detailHeader = text(g.ai.packageName, 15, PK_MUTED);
+        detailHeader.setSingleLine(true);
+        detailHeader.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        detailHeader.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(-2, -2);
+        dl.setMargins(0, dp(4), 0, 0);
+        ht.addView(detailHeader, dl);
+        hero.addView(ht, lp(0, -2, 1));
+        detailChip = text("", 13.5f, PK_ROSE_D);
+        detailChip.setTypeface(st.emphasized());
+        detailChip.setGravity(Gravity.CENTER);
+        detailChip.setSingleLine(true);
+        detailChip.setIncludeFontPadding(false);
+        detailChip.setPadding(dp(14), 0, dp(16), 0);
+        LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-2, dp(36));
+        cl.setMargins(dp(6), dp(13), 0, 0);
+        hero.addView(detailChip, cl);
+        d.addView(hero);
+        // ---- action buttons
+        LinearLayout r1 = new LinearLayout(this);
+        r1.setOrientation(LinearLayout.HORIZONTAL);
+        r1.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams r1l = new LinearLayout.LayoutParams(-1, -2);
+        r1l.setMargins(0, dp(15), 0, 0);
+        r1.setLayoutParams(r1l);
+        View launch = pinkLaunchSplit(g);
+        r1.addView(launch, new LinearLayout.LayoutParams(-2, dp(36)));
+        if (rootOk) addPkAction(r1, pkPill("Unload menu", null, 0, v -> job("unload", x -> core.stopInjector(x.ai.packageName, true))));
+        addPkAction(r1, pkPill("Plugins", null, 2, v -> goTab(1)));
+        addPkAction(r1, pkPill("Menu look", null, 2, v -> { lookScope = 1; goTab(3); }));
+        d.addView(r1);
+        // ---- Launch options card
+        LinearLayout opt = pkInner();
+        TextView ot = text("Launch options", 19, PK_INK);
+        ot.setTypeface(st.emphasized());
+        ot.setIncludeFontPadding(false);
+        opt.addView(ot, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout delayRow = new LinearLayout(this);
+        delayRow.setOrientation(LinearLayout.HORIZONTAL);
+        delayRow.setGravity(Gravity.CENTER_VERTICAL);
+        delayRow.setPadding(0, 0, 0, 0);
+        LinearLayout.LayoutParams drl = new LinearLayout.LayoutParams(-1, dp(36));
+        drl.setMargins(0, dp(5), 0, 0);
+        delayRow.setLayoutParams(drl);
+        TextView ml = text("Menu Delay", 15, PK_INK);
+        ml.setTypeface(medium());
+        ml.setSingleLine(true);
+        delayRow.addView(ml, new LinearLayout.LayoutParams(-2, -2));
+        Widgets.Slider dsb = new Widgets.Slider(this, S, (float) (cfg.delay / 120f), false, st.motion() ? st.bounce() : 0, st.motion() ? st.motionSpeed() : 4, true);
+        TextView dval = text("", 14.5f, PK_MUTED);
+        dval.setTypeface(medium());
+        dval.setGravity(Gravity.CENTER);
+        dval.setSingleLine(true);
+        dval.setIncludeFontPadding(false);
+        dval.setBackground(rr(0xFFF8E8EF, 10));
+        dval.setPadding(dp(6), 0, dp(6), 0);
+        LinearLayout.LayoutParams dvl = new LinearLayout.LayoutParams(-2, dp(30));
+        dvl.setMargins(dp(2), 0, 0, 0);
+        delayRow.addView(dval, dvl);
+        dsb.setLayoutParams(new LinearLayout.LayoutParams(0, dp(36), 1));
+        delayRow.addView(dsb);
+        // label, slider, value: bring the slider before the value pill
+        delayRow.removeView(dsb);
+        delayRow.addView(dsb, 1, new LinearLayout.LayoutParams(0, dp(36), 1));
+        delayRow.removeView(dval);
+        delayRow.addView(dval, 2, dvl);
+        final String[] dl0 = {delayLabel(cfg.delay)};
+        dval.setText(dl0[0]);
+        dsb.onChange = f -> {
+            int v = Math.round(f * 120);
+            if (v == cfg.delay) return;
+            cfg.delay = v;
+            if (!sfxRecent()) sfx.tick(v / 120.0);
+            dval.setText(delayLabel(v));
+            saveGame.run();
+        };
+        dsb.onRelease = () -> { dsb.setValue(cfg.delay / 120f); sfx.play("click"); };
+        opt.addView(delayRow);
+        opt.addView(pkSwitchRow("Synced look", cfg.followGlobal, on -> { cfg.followGlobal = on; cfg.save(this, g.ai.packageName); loadGameCfg(g); }));
+        opt.addView(pkSwitchRow("V8 Runtime", cfg.v8, on -> { cfg.v8 = on; cfg.save(this, g.ai.packageName); }));
+        opt.addView(pkSwitchRow("Push Sounds", cfg.sounds, on -> { cfg.sounds = on; cfg.save(this, g.ai.packageName); }));
+        opt.addView(pkSwitchRow("Push Patterns", cfg.patterns, on -> { cfg.patterns = on; cfg.save(this, g.ai.packageName); }));
+        LinearLayout.LayoutParams optl = new LinearLayout.LayoutParams(-1, -2);
+        optl.setMargins(0, dp(16), 0, 0);
+        d.addView(opt, optl);
+        // ---- Sounds card
+        LinearLayout snd = pkInner();
+        LinearLayout sh = new LinearLayout(this);
+        sh.setOrientation(LinearLayout.HORIZONTAL);
+        sh.setGravity(Gravity.CENTER_VERTICAL);
+        TextView stt = text("Sounds", 19, PK_INK);
+        stt.setTypeface(st.emphasized());
+        stt.setIncludeFontPadding(false);
+        sh.addView(stt, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView sc = text(soundCount() + " sounds", 14, PK_MUTED);
+        sc.setTypeface(medium());
+        sc.setIncludeFontPadding(false);
+        sh.addView(sc);
+        snd.addView(sh, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout sb2 = new LinearLayout(this);
+        sb2.setOrientation(LinearLayout.HORIZONTAL);
+        sb2.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams sb2l = new LinearLayout.LayoutParams(-1, -2);
+        sb2l.setMargins(0, dp(10), 0, 0);
+        sb2.setLayoutParams(sb2l);
+        addPkAction(sb2, pkPill("Add sounds", "upload", 2, v -> pickSounds()));
+        addPkAction(sb2, pkPill("Manage", null, 0, v -> soundManager()));
+        addPkAction(sb2, pkPill("Push to all games", null, 0, v -> io.execute(this::pushSoundsNow)));
+        snd.addView(sb2);
+        LinearLayout.LayoutParams sndl = new LinearLayout.LayoutParams(-1, -2);
+        sndl.setMargins(0, dp(16), 0, 0);
+        d.addView(snd, sndl);
+        // ---- More options (collapsed)
+        final LinearLayout more = vbox();
+        TextView toggle = text(moreOpen ? "More options  ▴" : "More options  ▾", 14, PK_ROSE_D);
+        toggle.setTypeface(st.emphasized());
+        toggle.setPadding(dp(6), dp(12), dp(6), dp(10));
+        toggle.setGravity(Gravity.CENTER);
+        toggle.setBackground(ripple(rr(0xFFF9F2F6, 14), PK_ROSE));
+        toggle.setOnClickListener(v -> { moreOpen = !moreOpen; rebuild(); });
+        pressMotion(toggle);
+        LinearLayout.LayoutParams tgl = new LinearLayout.LayoutParams(-1, dp(42));
+        tgl.setMargins(0, dp(12), 0, 0);
+        d.addView(toggle, tgl);
+        if (moreOpen) {
+            pinkMoreOptions(more, g);
+            d.addView(more);
+        }
+        refreshDetailHeader();
+        return d;
+    }
+
+    void addPkAction(LinearLayout row, View b) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, b instanceof TextView ? dp(36) : -2);
+        p.setMargins(dp(9), 0, 0, 0);
+        row.addView(b, p);
+    }
+
+    String delayLabel(int delay) { return delay + (delay == 1 ? " second" : " seconds"); }
+
+    /** an inner card on the detail page: #FFF7FB fill, #F3E3EC border, 16dp corners */
+    LinearLayout pkInner() {
+        LinearLayout c = vbox();
+        c.setBackground(pk(0xFFFFF7FB, 16, 0xFFF3E3EC, 1));
+        c.setPadding(dp(16), dp(14), dp(16), dp(15));
+        return c;
+    }
+
+    /** rose "Launch game" button; long press opens the inject / unload menu */
+    View pinkLaunchSplit(Game g) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.HORIZONTAL);
+        wrap.setGravity(Gravity.CENTER_VERTICAL);
+        TextView main = pkFlatButton("Launch game", "play", 1, v -> launchAndInject(), false);
+        main.setPadding(dp(18), 0, dp(15), 0);
+        main.setCompoundDrawablePadding(dp(6));
+        main.setOnLongClickListener(v -> {
+            sfx.play("open");
+            String[] items = rootOk ? new String[]{"Inject now (open game)", "Unload menu"} : new String[]{"Launch game"};
+            Runnable[] acts = rootOk ? new Runnable[]{this::injectNow, () -> job("unload", x -> core.stopInjector(x.ai.packageName, true))} : new Runnable[]{this::launchAndInject};
+            pkPopup(main, items, rootOk ? new String[]{"bolt", "stop"} : new String[]{"play"}, acts);
+            return true;
+        });
+        wrap.addView(main, new LinearLayout.LayoutParams(-2, dp(36)));
+        return wrap;
+    }
+
+    void pkPopup(View anchor, String[] items, String[] icons, Runnable[] acts) {
+        LinearLayout list = vbox();
+        list.setPadding(dp(6), dp(6), dp(6), dp(6));
+        list.setBackground(pk(0xFFFFFDFE, 16, 0xFFF0DCE7, 1));
+        PopupWindow pw = new PopupWindow(list, dp(276), -2, true);
+        pw.setBackgroundDrawable(new ColorDrawable(0));
+        pw.setOutsideTouchable(true);
+        for (int i = 0; i < items.length; i++) {
+            final int k = i;
+            TextView it = text(items[i], 14, PK_INK);
+            it.setTypeface(medium());
+            it.setGravity(Gravity.CENTER_VERTICAL);
+            if (icons != null && icons[i] != null) {
+                it.setCompoundDrawablesRelative(icon(icons[i], PK_ROSE, 18), null, null, null);
+                it.setCompoundDrawablePadding(dp(10));
+            }
+            it.setPadding(dp(12), dp(11), dp(12), dp(11));
+            it.setBackground(ripple(rr(0, 10), PK_ROSE));
+            it.setOnClickListener(v -> { pw.dismiss(); sfx.play("click"); if (acts[k] != null) acts[k].run(); });
+            LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(-1, -2);
+            il.setMargins(0, i == 0 ? 0 : dp(2), 0, 0);
+            list.addView(it, il);
+        }
+        pw.setAnimationStyle(st.motion() ? android.R.style.Animation_Dialog : 0);
+        pw.showAsDropDown(anchor);
+    }
+
+    /** a switch row inside the Launch options card: bold label left, rose switch right, 43dp pitch */
+    LinearLayout pkSwitchRow(String label, boolean on, java.util.function.Consumer<Boolean> set) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setMinimumHeight(dp(43));
+        r.setPadding(0, 0, 0, 0);
+        TextView l = text(label, 15.5f, PK_INK);
+        l.setTypeface(medium());
+        l.setSingleLine(true);
+        r.addView(l, new LinearLayout.LayoutParams(0, -2, 1));
+        Widgets.Switch sw = new Widgets.Switch(this, S, on, false, false, st.motion() ? st.bounce() : 0, st.motion() ? st.motionSpeed() : 4, true);
+        r.addView(sw, new LinearLayout.LayoutParams(dp(40), dp(22)));
+        r.setBackground(ripple(rr(0, 10), PK_ROSE));
+        r.setOnClickListener(v -> {
+            sw.set(!sw.on);
+            sfx.play(sw.on ? "on" : "off");
+            set.accept(sw.on);
+        });
+        return r;
+    }
+
+    /** the status chip in the detail header */
+    void refreshDetailHeader() {
+        if (!pinkUi()) { if (detailHeader != null && sel != null) detailHeader.setText(detailLine(sel)); return; }
+        if (detailChip == null || sel == null) return;
+        Game g = sel;
+        boolean ok = pinkStatusOk(g);
+        detailChip.setText((ok ? "✓ " : "! ") + pinkStatusText(g));
+        detailChip.setBackground(rr(ok ? 0xFFF9F2F6 : 0xFFFDEFE6, 18));
+        detailChip.setTextColor(ok ? PK_ROSE_D : PK_WARN);
+    }
+
+    boolean pinkStatusOk(Game g) {
+        if (g.injected || g.running) return true;
+        return g.bridge.equals("fresh") || g.bridge.equals("ok") || g.bridge.equals("stale") || g.bridge.equals("unknown") || g.bridge.equals("?");
+    }
+
+    /** collapsed More options: everything the compact dashboard does not show on the surface */
+    void pinkMoreOptions(LinearLayout more, Game g) {
+        String pkg = g.ai.packageName;
+        more.setPadding(0, dp(4), 0, 0);
+        // ---- no root / bridge
+        more.addView(section("No root (Frida Gadget)"));
+        if (!rootOk) {
+            TextView w = text("Magisk / root was not found, so games can only be launched with a patched copy (Frida Gadget). The bridge is not available.", 13, PK_WARN);
+            w.setBackground(pk(0xFFFDF1E7, 12, 0xFFF6DCC6, 1));
+            w.setPadding(dp(12), dp(10), dp(12), dp(10));
+            more.addView(w);
+        } else {
+            TextView w = text("Root is active. The bridge is injected into the game on launch, and mods can be patched or updated any time.", 13, PK_MUTED);
+            w.setPadding(dp(4), 0, dp(4), dp(6));
+            more.addView(w);
+        }
+        if (g.outdated) {
+            TextView w = text("Repatch needed: this game was patched by " + (g.patchVer < 0 ? "an older rmhloader (from before patches were marked)" : "rmhloader v" + g.patchVer)
+                    + ", the app is v" + NoRoot.appVersion(this) + ". Its menu misses the newer fixes until you press Repatch + update (keeps game data).", 13, PK_WARN);
+            w.setBackground(pk(0xFFFDF1E7, 12, 0xFFF6DCC6, 1));
+            w.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(-1, -2);
+            wl.setMargins(0, dp(6), 0, dp(8));
+            more.addView(w, wl);
+        }
+        LinearLayout nr = new LinearLayout(this);
+        nr.setOrientation(LinearLayout.HORIZONTAL);
+        nr.setGravity(Gravity.CENTER_VERTICAL);
+        addPkAction(nr, pkPill(g.patched ? "Repatch + update" : "Patch + install", "build", g.patched ? 0 : 2, v -> patchAndInstall()));
+        addPkAction(nr, pkPill("Update mods", "sync", 0, v -> job("update mods (no root)", x -> noRoot.updateAgent(core, x.ai, cfg))));
+        more.addView(nr);
+        TextView exp = text(g.patched
+                ? "Patched: the menu starts by itself in this game. Repatch after changing plugins / menu or after a store update (installs as an update, keeps game data)."
+                : "Copies the game, adds Frida Gadget + the menu, re-signs it and installs it. The first time the store copy is uninstalled (Android deletes its local data; online saves stay).", 12.5f, PK_MUTED);
+        exp.setPadding(dp(4), dp(8), dp(4), 0);
+        more.addView(exp);
+        // ---- launch extras
+        more.addView(section("More launch options"));
+        LinearLayout ex = pkInner();
+        if (rootOk) ex.addView(row("Auth spoof", checkbox(cfg.authSpoof, null, on -> { cfg.authSpoof = on; cfg.save(this, pkg); if (!on && rootOk) io.execute(() -> core.stopSpoof(true)); })));
+        if (rootOk) {
+            LinearLayout rb = new LinearLayout(this);
+            rb.setOrientation(LinearLayout.HORIZONTAL);
+            rb.setPadding(dp(16), dp(8), 0, 0);
+            rb.addView(pkPill("Rebuild bridge", "build", 0, v -> job("rebuild bridge", x -> Bridge.ensure(this, x.ai, true, this::log))), new LinearLayout.LayoutParams(-2, dp(36)));
+            ex.addView(rb);
+        }
+        ex.addView(row("Clip length", slider(Sounds.maxSec, 0, 60, 0, v -> {
+            int n = (int) Math.round(v);
+            if (n == Sounds.maxSec) return;
+            Sounds.maxSec = n;
+            dev.rmhloader.Settings.prefs(this).edit().putInt("soundMaxSec", n).apply();
+        })));
+        TextView cl = text("Keep only the first N seconds of every sound, 0 = whole file. Full songs take ~3 MB a minute per game; a soundboard rarely needs more than 15 s. Press Push to all games after changing it.", 12.5f, PK_MUTED);
+        cl.setPadding(dp(16), dp(4), dp(12), dp(6));
+        ex.addView(cl);
+        ex.addView(row("Mic soundboard", checkbox(Core.micGames.contains(pkg), null, on -> {
+            Core.setMicGame(this, pkg, on);
+            io.execute(this::pushSoundsNow);
+        })));
+        TextView micExp = text("Play your sounds through your mic in this game (menu \u203a Plugins \u203a mic soundboard). Copies your sounds into it.", 12.5f, PK_MUTED);
+        micExp.setPadding(dp(16), dp(2), dp(12), dp(10));
+        ex.addView(micExp);
+        LinearLayout.LayoutParams exl = new LinearLayout.LayoutParams(-1, -2);
+        exl.setMargins(0, dp(2), 0, 0);
+        more.addView(ex, exl);
+        // ---- soundboard library
+        more.addView(section("Soundboard library"));
+        TextView sExp = text("Sounds are saved in " + Paths.SOUNDS + ". Pick mp3 / ogg / wav / m4a files from the headset: they're converted and copied into every game's soundboard when Push Sounds is on.", 12.5f, PK_MUTED);
+        sExp.setPadding(dp(4), 0, dp(4), dp(8));
+        more.addView(sExp);
+        if (rootOk) more.addView(libsBox(pkg));
+        // ---- fonts
+        more.addView(section("Fonts (every game)"));
+        LinearLayout fo = new LinearLayout(this);
+        fo.setOrientation(LinearLayout.HORIZONTAL);
+        fo.setGravity(Gravity.CENTER_VERTICAL);
+        addPkAction(fo, pkPill("Font library", "article", 2, v -> fontManager()));
+        TextView fc = text(fontFiles().size() + " fonts in " + Paths.FONTS, 12.5f, PK_MUTED);
+        fc.setPadding(dp(10), 0, 0, 0);
+        fo.addView(fc);
+        more.addView(fo);
+        // ---- launch stats
+        more.addView(section("Launch stats"));
+        TextView stats = text(Stats.line(this, pkg), 13, PK_INK);
+        stats.setBackground(pk(0xFFFFF7FB, 12, 0xFFF3E3EC, 1));
+        stats.setPadding(dp(12), dp(10), dp(12), dp(10));
+        more.addView(stats);
+        TextView lsn = text("Crashes count a tombstone written while the menu was loaded (closing the game isn't one). A bridge counts as good once the menu stays loaded for a minute.", 12.5f, PK_MUTED);
+        lsn.setPadding(dp(4), dp(6), dp(4), dp(6));
+        more.addView(lsn);
+        LinearLayout sr = new LinearLayout(this);
+        sr.setOrientation(LinearLayout.HORIZONTAL);
+        addPkAction(sr, pkPill("Reset stats", null, 0, v -> { Stats.reset(this, pkg); rebuild(); }));
+        more.addView(sr);
+        // ---- log
+        more.addView(section("Log"));
+        miniLog = text("", 12, PK_INK);
+        miniLog.setTypeface(Typeface.MONOSPACE);
+        miniLog.setBackground(pk(0xFFFFF7FB, 12, 0xFFF3E3EC, 1));
+        miniLog.setPadding(dp(10), dp(8), dp(10), dp(8));
+        miniLog.setOnClickListener(v -> goTab(4));
+        LinearLayout.LayoutParams lpl = new LinearLayout.LayoutParams(-1, -2);
+        lpl.setMargins(0, dp(4), 0, 0);
+        more.addView(miniLog, lpl);
+    }
+
+    /** the content shown under the top bar for every page except Games (which builds its own hero + two panes) */
+    View pinkPageBody() {
+        LinearLayout col = vbox();
+        int activeGroup = tab == 7 || tab == 5 || tab == TAB_TOOLS || tab == 6 ? 4 : group(tab);
+        int[] pages = GROUP_PAGES[activeGroup];
+        if (pages.length > 1 && tab != 1) {
+            View sub = pinkSubTabs(pages);
+            LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2);
+            sl.setMargins(dp(4), dp(10), 0, 0);
+            col.addView(sub, sl);
+        }
+        statusView = text(status, 13, PK_MUTED);
+        statusView.setSingleLine(true);
+        statusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams stl = new LinearLayout.LayoutParams(-1, -2);
+        stl.setMargins(dp(4), dp(8), dp(4), 0);
+        col.addView(statusView, stl);
+        topProgress = new LinearProgress();
+        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(-1, dp(3));
+        pl.setMargins(dp(4), dp(4), dp(4), dp(2));
+        col.addView(topProgress, pl);
+        showProgress();
+        LinearLayout body = vbox();
+        View content = tab == 1 ? pluginsTab() : tab == 2 ? storeTab() : tab == 3 ? lookTab() : tab == 4 ? logTab() : tab == 5 ? infoTab() : tab == 6 ? logcatTab() : tab == 7 ? micTab() : tab == TAB_TOOLS ? toolsTab() : tab == TAB_UPDATES ? updatesTab() : customizeTab();
+        body.addView(content);
+        body.setPadding(dp(18), dp(14), dp(18), dp(18));
+        pane(body, 26);
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-1, -2);
+        bl.setMargins(0, dp(8), 0, dp(10));
+        col.addView(body, bl);
+        return col;
+    }
+
+    /** RMH pink build: top bar on the background, left-aligned 1057dp column, scrolling content, shared scroll / enter / log tail */
+    void rebuildPink() {
+        topProgress = null; loadingView = null; statusView = null;
+        HorizontalScrollView[] hs = new HorizontalScrollView[1];
+        LinearLayout root = vbox();
+        root.setClipChildren(false);
+        root.addView(pinkTopBar(hs), new LinearLayout.LayoutParams(-1, -2));
+        int wpx = getResources().getDisplayMetrics().widthPixels;
+        int maxW = Math.max(dp(340), Math.min(dp(1043), wpx - dp(41 + 24)));
+        LinearLayout page = vbox();
+        View content = tab == 0 ? pinkGamesPage() : pinkPageBody();
+        content.setLayoutParams(pinkHeroLp());
+        page.addView(content);
+        tabScroll = new ScrollView(this);
+        tabScroll.setFillViewport(true);
+        tabScroll.setVerticalScrollBarEnabled(false);
+        tabScroll.setClipToPadding(false);
+        tabScroll.setPadding(0, 0, 0, dp(14));
+        tabScroll.addView(page, new ScrollView.LayoutParams(-1, -2));
+        FrameLayout body = new FrameLayout(this);
+        body.setPadding(dp(41), 0, 0, 0);
+        FrameLayout.LayoutParams ol = new FrameLayout.LayoutParams(maxW, -1, Gravity.TOP | Gravity.START);
+        body.addView(tabScroll, ol);
+        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1f));
+        slot.removeAllViews();
+        slot.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        final int y = scrollY[tab];
+        tabScroll.post(() -> tabScroll.scrollTo(0, y));
+        hs[0].post(() -> {
+            HorizontalScrollView h = hs[0];
+            if (pinkNavSel == null || h.getWidth() <= 0 || h.getChildCount() == 0) return;
+            int max = Math.max(0, h.getChildAt(0).getWidth() - h.getWidth());
+            int tx = pinkNavSel.getLeft() - (h.getWidth() - pinkNavSel.getWidth()) / 2;
+            h.scrollTo(Math.max(0, Math.min(max, tx)), 0);
+        });
+        if (animateNext) { animateNext = false; enterMotion(page); }
+        refreshLogs();
+        updateStatusLine();
+    }
+
+    LinearLayout.LayoutParams pinkHeroLp() {
+        LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(-1, -2);
+        hl.setMargins(0, dp(16), 0, dp(10));
+        return hl;
+    }
+
     // ================================================================ build
     void rebuild() {
         if (tabScroll != null) scrollY[tab] = tabScroll.getScrollY();
         C = colorsNow();
         actions.clear();
         logView = null; miniLog = null; gameList = null; detailHeader = null;
+        libCountView = null; libFooter = null; detailChip = null; pinkNavSel = null;
         logSig = "";
 
         Glass.clear();
         applyHostStyle();
+        if (pinkUi()) { rebuildPink(); return; }
         String nav = st.nav();
         boolean side = nav.equals("left") || nav.equals("right");
         LinearLayout root = side ? hbox() : vbox();
@@ -1771,7 +2751,7 @@ public class MainActivity extends Activity {
         return split;
     }
 
-    void fillGameList() {
+    void fillGameListClassic() {
         if (gameList == null) return;
         gameList.removeAllViews();
         rowOf.clear();
@@ -1790,7 +2770,7 @@ public class MainActivity extends Activity {
         if (shown == 0) gameList.addView(text("no game matches \"" + search + "\"", 14, col("TextDisabled")));
     }
 
-    View gameRow(Game g) {
+    View gameRowClassic(Game g) {
         boolean s = g == sel;
         LinearLayout r = hbox();
         r.setGravity(Gravity.CENTER_VERTICAL);
@@ -1886,10 +2866,6 @@ public class MainActivity extends Activity {
     }
 
     TextView detailHeader;
-
-    void refreshDetailHeader() {
-        if (detailHeader != null && sel != null) detailHeader.setText(detailLine(sel));
-    }
 
     String detailLine(Game g) {
         return g.ai.packageName + "   ·   bridge " + g.bridge + (g.patched ? "   ·   Frida Gadget patched" : "") + (g.injected ? "   ·   menu loaded" : g.running ? "   ·   running" : "");

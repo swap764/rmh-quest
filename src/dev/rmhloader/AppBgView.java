@@ -3,6 +3,7 @@ package dev.rmhloader;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
@@ -24,6 +25,7 @@ final class AppBgView extends View {
     boolean follow = true;                // the whole background leans (parallax) toward the pointer
     float sx = 0.5f, sy = 0.5f;           // smoothed pointer, 0..1
     int light;                            // light mode: aurora blends multiply-ish (no screen glow on white)
+    boolean pink;                         // the RMH Pink light scheme: cherry-blossom dashboard backdrop
     // three backdrops in turn: the render thread may still be drawing the previous frame's one while this frame
     // paints the next, and painting the one it reads made the glass tear and flicker
     final android.graphics.Bitmap[] smalls = new android.graphics.Bitmap[3];
@@ -50,6 +52,7 @@ final class AppBgView extends View {
         this.surface = surface; this.primary = primary; this.secondary = secondary; this.tertiary = tertiary;
         this.onSurface = onSurface; this.primaryContainer = primaryContainer; this.follow = follow;
         light = M3.luminance(surface) > 0.4 ? 1 : 0;
+        pink = light == 1 && primary == 0xFFA43368 && surface == 0xFFFDEEF5;
         invalidate();
     }
 
@@ -92,6 +95,7 @@ final class AppBgView extends View {
         p.setShader(null);
         p.setStyle(Paint.Style.FILL);
         float d = getResources().getDisplayMetrics().density;
+        if (pink && kind.equals("material")) { pinkScene(c, w, h, t, ox, oy, d); return; }
         switch (kind) {
             case "ribbons": {     // aurora curtains in the scheme colors, with stars drifting up behind
                 drawStars(c, w, h, t, ox, oy, 0.45f * s, d);
@@ -260,6 +264,75 @@ final class AppBgView extends View {
             p.setColor(alpha(z > 0.8f ? primary : onSurface, a * tw));
             c.drawCircle(x, yy, (0.6f + z * 1.6f) * d, p);
         }
+    }
+
+    // ---------------------------------------------------------------- RMH Pink: pale cherry-blossom backdrop with soft hearts
+    final Path decor = new Path();
+
+    void heartPath(float cx, float cy, float sz, float rot) {
+        decor.reset();
+        decor.moveTo(0f, 0.92f);
+        decor.cubicTo(-0.18f, 0.72f, -1.0f, 0.36f, -1.0f, -0.24f);
+        decor.cubicTo(-1.0f, -0.72f, -0.62f, -0.98f, -0.30f, -0.98f);
+        decor.cubicTo(-0.12f, -0.98f, -0.02f, -0.86f, 0f, -0.66f);
+        decor.cubicTo(0.02f, -0.86f, 0.12f, -0.98f, 0.30f, -0.98f);
+        decor.cubicTo(0.62f, -0.98f, 1.0f, -0.72f, 1.0f, -0.24f);
+        decor.cubicTo(1.0f, 0.36f, 0.18f, 0.72f, 0f, 0.92f);
+        decor.close();
+        Matrix m = new Matrix();
+        m.setScale(sz, sz);
+        m.postRotate(rot);
+        m.postTranslate(cx, cy);
+        decor.transform(m);
+    }
+
+    void softHeart(Canvas c, float cx, float cy, float sz, float rot, float alpha) {
+        heartPath(cx, cy, sz, rot);
+        p.setShader(new RadialGradient(cx - sz * 0.25f, cy - sz * 0.35f, sz * 1.7f, new int[]{alpha(0xFFFFFFFF, alpha), alpha(0xFFFFFFFF, alpha * 0.62f), alpha(0xFFFFFFFF, alpha * 0.08f)},
+                new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        c.drawPath(decor, p);
+    }
+
+    void pinkScene(Canvas c, float w, float h, float t, float ox, float oy, float d) {
+        float m = Math.min(w, h), lg = Math.max(w, h);
+        // diagonal wash: near-white pink top-left -> blush -> saturated cherry pink right / bottom
+        p.setShader(new LinearGradient(0, 0, w, h * 0.92f, new int[]{0xFFFFF9FC, 0xFFFDEEF5, 0xFFFBE2EF, 0xFFF8CFE4},
+                new float[]{0f, 0.3f, 0.62f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, p);
+        float R = (float) Math.hypot(w, h) * 0.62f;
+        p.setShader(new RadialGradient(w * 1.04f, h * 1.02f, R, new int[]{alpha(0xFFF5B6D5, 0.46f), alpha(0xFFF7C4DC, 0.18f), alpha(0xFFF7C4DC, 0f)},
+                new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, p);
+        p.setShader(new RadialGradient(-w * 0.02f, -h * 0.05f, R * 0.78f, new int[]{alpha(0xFFFFFFFF, 0.72f), alpha(0xFFFFFFFF, 0.22f), alpha(0xFFFFFFFF, 0f)},
+                new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, p);
+
+        // big translucent hearts, like the mock-up (lower right, lower left corner, faint ones up top)
+        float bob = (float) Math.sin(t * 0.35f) * 6 * d;
+        softHeart(c, w * 0.915f + ox * 0.55f, h * 0.74f + bob + oy * 0.55f, m * 0.235f, -14f + (float) Math.sin(t * 0.22f) * 2f, 0.42f);
+        softHeart(c, w * 0.01f + ox * 0.4f, h * 0.98f + oy * 0.4f, m * 0.20f, 24f, 0.36f);
+        softHeart(c, w * 1.01f + ox * 0.3f, h * 0.02f + oy * 0.3f, m * 0.14f, -18f, 0.26f);
+        softHeart(c, w * 0.055f + ox * 0.3f, h * 0.40f + oy * 0.3f, m * 0.085f, 14f, 0.22f);
+        softHeart(c, w * 0.52f + ox * 0.35f, h * 0.015f + oy * 0.3f, m * 0.06f, 8f, 0.3f);
+
+        // drifting blossom petals: tiny soft ovals tumbling in the light
+        p.setShader(null);
+        for (int i = 0; i < 18; i++) {
+            float fx = (i * 0.618034f + 0.07f) % 1f, fy = (i * 0.381966f + 0.11f) % 1f;
+            float x = w * fx + (float) Math.sin(t * 0.23f + i * 1.7f) * 30 * d + ox * (0.5f + (i % 3) * 0.35f);
+            float y = h * fy + (float) Math.cos(t * 0.19f + i * 2.3f) * 26 * d + oy * 0.6f;
+            float r = (4.5f + (i % 5) * 2.1f) * d * m / Math.max(m, lg * 0.75f);
+            r = Math.max(r, 4 * d);
+            c.save();
+            c.translate(x, y);
+            c.rotate((float) Math.toDegrees(Math.sin(t * 0.3f + i * 1.3f) * 0.8f) + i * 37f);
+            boolean white = i % 3 == 0;
+            p.setColor(white ? alpha(0xFFFFF7FB, 0.82f) : alpha(0xFFFAD2E4, 0.78f));
+            c.drawOval(-r, -r * 0.48f, r, r * 0.48f, p);
+            c.restore();
+        }
+        p.setShader(null);
+        p.setColor(0xFFFFFFFF);
     }
 
     @Override protected void onVisibilityChanged(View v, int vis) { super.onVisibilityChanged(v, vis); if (vis == VISIBLE) invalidate(); }

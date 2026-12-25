@@ -5,6 +5,7 @@ import android.graphics.Typeface;
 
 import org.json.JSONObject;
 
+import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -15,9 +16,9 @@ final class AppStyle {
     // ---------------------------------------------------------------- choices (value ids + labels shown in the UI)
     // colors come from the in-game menu: "menu" follows the synced menu theme (its Material You seed / mode too),
     // the rest pin one of the menu's Material themes (same ids + seeds as THEME_REGISTRY in UniversalMenu.ts)
-    static final String[] THEMES = {"menu", "materialyou", "m3meta", "m3violet", "m3rose", "m3emerald", "m3sunset", "m3ocean", "m3crimson", "m3gold", "m3mono"};
-    static final String[] THEME_LABELS = {"Follow menu", "Material You", "Meta blue", "Violet", "Rose", "Emerald", "Sunset", "Ocean", "Crimson", "Gold", "Mono"};
-    static final int[] THEME_SEEDS = {0, 0, 0xFF0866FF, 0xFF8B5CF6, 0xFFF43F86, 0xFF10B981, 0xFFFF7A1A, 0xFF06B6D4, 0xFFE11D48, 0xFFEAB308, 0xFF808080};
+    static final String[] THEMES = {"rmh", "menu", "materialyou", "m3meta", "m3violet", "m3rose", "m3emerald", "m3sunset", "m3ocean", "m3crimson", "m3gold", "m3mono"};
+    static final String[] THEME_LABELS = {"RMH Pink", "Follow menu", "Material You", "Meta blue", "Violet", "Rose", "Emerald", "Sunset", "Ocean", "Crimson", "Gold", "Mono"};
+    static final int[] THEME_SEEDS = {0xFFA43368, 0, 0, 0xFF0866FF, 0xFF8B5CF6, 0xFFF43F86, 0xFF10B981, 0xFFFF7A1A, 0xFF06B6D4, 0xFFE11D48, 0xFFEAB308, 0xFF808080};
 
     static final String[] MODES = {"menu", "dark", "amoled", "light"};
     static final String[] MODE_LABELS = {"Like the menu", "Dark", "AMOLED black", "Light"};
@@ -51,8 +52,8 @@ final class AppStyle {
     AppStyle(JSONObject o) { this.o = o; }
 
     // ---------------------------------------------------------------- reads (with defaults)
-    String theme() { return pick(THEMES, "appTheme", "menu"); }
-    String mode() { return pick(MODES, "mode", "menu"); }
+    String theme() { return pick(THEMES, "appTheme", "rmh"); }
+    String mode() { return pick(MODES, "mode", "light"); }
     int hue() { return o.optInt("hue", 280); }
     int chroma() { return (int) clamp(o.optInt("chroma", 60), 0, 110); }
     String design() { return pick(DESIGNS, "design", "m3"); }
@@ -67,9 +68,9 @@ final class AppStyle {
     float glassLight() { return (float) clamp(o.optDouble("glassLight", 0.7), 0, 1); }
     float bounce() { return (float) clamp(o.optDouble("bounce", 0.6), 0, 1); }
     float density() { return (float) clamp(o.optDouble("density", 1), 0.6, 1.6); }
-    boolean swIcons() { return o.optBoolean("swIcons", true); }
+    boolean swIcons() { return o.optBoolean("swIcons", false); }
     boolean bgFollow() { return o.optBoolean("bgFollow", true); }
-    String nav() { return pick(NAV, "nav", "left"); }
+    String nav() { return pick(NAV, "nav", "top"); }
     boolean navLabels() { return o.optBoolean("navLabels", true); }
     float uiScale() { return (float) clamp(o.optDouble("uiScale", 1), 0.7, 1.5); }
     float corners() { return (float) clamp(o.optDouble("corners", 1), 0, 2.5); }
@@ -122,6 +123,14 @@ final class AppStyle {
         JSONObject m3 = menu != null && menu.menu() != null ? menu.menu().optJSONObject("m3") : null;
         if (m3 == null) m3 = new JSONObject();
         String t = theme(), md = mode();
+        if (t.equals("rmh")) {
+            if (md.equals("dark") || md.equals("amoled")) {
+                Map<String, Integer> s = M3.fromSeed(THEME_SEEDS[0], true, 5);
+                if (md.equals("amoled")) amoled(s);
+                return s;
+            }
+            return pink();
+        }
         int menuMode = (int) clamp(m3.optInt("mode", 0), 0, 2);
         int mode = md.equals("menu") ? menuMode : md.equals("dark") ? 0 : md.equals("amoled") ? 1 : 2;
         double hue = hue(), chroma = chroma();
@@ -146,6 +155,25 @@ final class AppStyle {
         else s = M3.fromSeed(THEME_SEEDS[index(THEMES, t)], dark, 5);
         if (mode == 1) amoled(s);
         return s;
+    }
+
+    /** RMH Loader's own look: light pink cherry-blossom dashboard (the menu mock-up's palette) */
+    static Map<String, Integer> pink() {
+        Map<String, Integer> m = new HashMap<>();
+        m.put("surface", 0xFFFDEEF5); m.put("surfaceDim", 0xFFEBD0DE); m.put("surfaceBright", 0xFFFFF8FB);
+        m.put("surfaceContainerLowest", 0xFFFFFFFF); m.put("surfaceContainerLow", 0xFFFFF8FB); m.put("surfaceContainer", 0xFFFEFBFD);
+        m.put("surfaceContainerHigh", 0xFFFFF4F9); m.put("surfaceContainerHighest", 0xFFF9E0ED);
+        m.put("onSurface", 0xFF392334); m.put("onSurfaceVariant", 0xFF755665);
+        m.put("outline", 0xFFA87990); m.put("outlineVariant", 0xFFF1D2E2); m.put("surfaceVariant", 0xFFFBE5F0); m.put("surfaceTint", 0xFFA43368);
+        m.put("primary", 0xFFA43368); m.put("onPrimary", 0xFFFFFFFF); m.put("primaryContainer", 0xFFF7DCE9); m.put("onPrimaryContainer", 0xFF6E1D45);
+        m.put("secondary", 0xFF8A5570); m.put("onSecondary", 0xFFFFFFFF); m.put("secondaryContainer", 0xFFFBE4EF); m.put("onSecondaryContainer", 0xFF7A264F);
+        m.put("tertiary", 0xFFB2447A); m.put("onTertiary", 0xFFFFFFFF); m.put("tertiaryContainer", 0xFFFADCEA); m.put("onTertiaryContainer", 0xFF6E1D45);
+        m.put("error", 0xFFBA1A1A); m.put("onError", 0xFFFFFFFF); m.put("errorContainer", 0xFFFFDAD6); m.put("onErrorContainer", 0xFF410002);
+        m.put("success", 0xFF1F7A4D); m.put("onSuccess", 0xFFFFFFFF); m.put("successContainer", 0xFFC8F5DC); m.put("onSuccessContainer", 0xFF06331D);
+        m.put("warning", 0xFFA5600C); m.put("onWarning", 0xFFFFFFFF); m.put("warningContainer", 0xFFFFE3C2); m.put("onWarningContainer", 0xFF3D2400);
+        m.put("inverseSurface", 0xFF382B34); m.put("inverseOnSurface", 0xFFFCEDF4); m.put("inversePrimary", 0xFFF8B2CF);
+        m.put("scrim", 0xFF000000); m.put("shadow", 0xFF000000);
+        return m;
     }
 
     /** a classic menu theme: its exported M3* colors over a seed scheme (fills roles the menu doesn't export) */

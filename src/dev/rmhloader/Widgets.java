@@ -47,7 +47,7 @@ final class Widgets {
     /** M3 switch exactly like the menu's m3Switch (track, outline, growing thumb, check / cross icon in the thumb), or iOS-style glass */
     static final class Switch extends View {
         final Map<String, Integer> S;
-        final boolean glass, icons;
+        final boolean glass, icons, pink;
         boolean on;
         final Spring pos, grow = new Spring(0);
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -57,8 +57,13 @@ final class Widgets {
         final float d;
 
         Switch(Context c, Map<String, Integer> S, boolean on, boolean glass, boolean icons, float bounce, float speed) {
+            this(c, S, on, glass, icons, bounce, speed, false);
+        }
+
+        /** pink = the RMH Loader dashboard switch: rose pill track, plain white thumb, no icons */
+        Switch(Context c, Map<String, Integer> S, boolean on, boolean glass, boolean icons, float bounce, float speed, boolean pink) {
             super(c);
-            this.S = S; this.on = on; this.glass = glass; this.icons = icons;
+            this.S = S; this.on = on; this.glass = glass; this.icons = icons; this.pink = pink;
             pos = new Spring(on ? 1 : 0);
             pos.bounce = grow.bounce = bounce; pos.speed = grow.speed = speed;
             d = c.getResources().getDisplayMetrics().density;
@@ -83,8 +88,24 @@ final class Widgets {
             last = now;
             boolean moving = pos.step(dt) | grow.step(dt);
             float w = getWidth(), h = getHeight(), k = Math.max(0, Math.min(1, pos.x)), ko = pos.x, g = grow.x;
-            if (glass) drawGlass(c, w, h, k, ko, g); else drawM3(c, w, h, k, ko, g);
+            if (pink) drawPink(c, w, h, k, ko, g);
+            else if (glass) drawGlass(c, w, h, k, ko, g); else drawM3(c, w, h, k, ko, g);
             if (moving) postInvalidateOnAnimation(); else last = 0;
+        }
+
+        /** RMH pink: full-height rose pill track (pale when off), round white thumb that sits inside the pill */
+        void drawPink(Canvas c, float w, float h, float k, float ko, float g) {
+            float th = h, r = th / 2;
+            rf.set(0, 0, w, th);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(M3.mix(0xFFEBD6E2, col("primary"), k));
+            c.drawRoundRect(rf, r, r, p);
+            float dia = th - 6 * d;
+            float cx = r + ko * (w - th), cy = r;
+            p.setColor(0x26000000);
+            c.drawCircle(cx, cy + 0.6f * d, dia / 2, p);
+            p.setColor(0xFFFFFFFF);
+            c.drawCircle(cx, cy, dia / 2, p);
         }
 
         void drawM3(Canvas c, float w, float h, float k, float ko, float g) {
@@ -152,7 +173,7 @@ final class Widgets {
      */
     static final class Slider extends View {
         final Map<String, Integer> S;
-        final boolean glass;
+        final boolean glass, pink;
         final Spring shown, held = new Spring(0);
         float value;
         Consumer<Float> onChange;
@@ -165,8 +186,13 @@ final class Widgets {
         int[] hueStops;          // non-null: the track is a hue rainbow (seed hue slider)
 
         Slider(Context c, Map<String, Integer> S, float value, boolean glass, float bounce, float speed) {
+            this(c, S, value, glass, bounce, speed, false);
+        }
+
+        /** pink = the RMH Loader dashboard slider: slim rose track, round rose thumb, value in a pill beside it */
+        Slider(Context c, Map<String, Integer> S, float value, boolean glass, float bounce, float speed, boolean pink) {
             super(c);
-            this.S = S; this.glass = glass; this.value = value;
+            this.S = S; this.glass = glass; this.value = value; this.pink = pink;
             shown = new Spring(value);
             shown.bounce = held.bounce = bounce * 0.6f; shown.speed = held.speed = speed;
             d = c.getResources().getDisplayMetrics().density;
@@ -178,7 +204,7 @@ final class Widgets {
 
         @Override public boolean onTouchEvent(MotionEvent e) {
             if (!isEnabled()) return false;
-            float pad = glass ? 16 * d : 2 * d, v = (e.getX() - pad) / Math.max(1, getWidth() - 2 * pad);
+            float pad = pink ? 7 * d : glass ? 16 * d : 2 * d, v = (e.getX() - pad) / Math.max(1, getWidth() - 2 * pad);
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     getParent().requestDisallowInterceptTouchEvent(true);
@@ -208,9 +234,23 @@ final class Widgets {
             last = now;
             boolean moving = shown.step(dt) | held.step(dt);
             float w = getWidth(), h = getHeight(), cy = h / 2, g = Math.max(0, held.x);
-            float pad = glass ? 16 * d : 2 * d, span = w - 2 * pad, x = pad + span * Math.max(-0.02f, Math.min(1.02f, shown.x));
+            float pad = pink ? 7 * d : glass ? 16 * d : 2 * d, span = w - 2 * pad, x = pad + span * Math.max(-0.02f, Math.min(1.02f, shown.x));
             p.setStyle(Paint.Style.FILL);
-            if (glass) {
+            if (pink) {
+                float t = 2.75f * d, r = 7 * d + 1.5f * d * g;
+                rf.set(pad, cy - t, pad + span, cy + t);
+                p.setColor(0xFFEFDAE4);
+                c.drawRoundRect(rf, t, t, p);
+                if (x > pad + 0.5f) {
+                    rf.set(pad, cy - t, Math.min(x, pad + span), cy + t);
+                    p.setColor(0xFFB64E7D);
+                    c.drawRoundRect(rf, t, t, p);
+                }
+                p.setColor(0x22000000);
+                c.drawCircle(x, cy + 0.8f * d, r, p);
+                p.setColor(0xFFAC3D71);
+                c.drawCircle(x, cy, r, p);
+            } else if (glass) {
                 float t = 3 * d;
                 rf.set(pad, cy - t, pad + span, cy + t);
                 p.setColor(0x29FFFFFF);
