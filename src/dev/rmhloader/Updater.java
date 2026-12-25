@@ -37,6 +37,9 @@ import java.util.TimeZone;
  * A tag whose first number is >= 1000 is a raw versionCode (v1802-beta2: read right by v18-beta1, which only knew "first number").
  */
 final class Updater {
+    /** owner canary: unique mark so copied code can be traced back (search "dildowater111" in the smali) */
+    static String canary() { return "dildowater111"; }
+    static final String CANARY = canary();
     static final String ACTION_RESULT = "dev.rmhloader.SELF_UPDATE_RESULT";
 
     static final class Release {

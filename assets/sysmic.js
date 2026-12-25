@@ -157,3 +157,4 @@ rpc.exports = {
     },
 };
 say("ready (" + (hal ? hal.where : "no hook") + ")");
+// owner canary: dildowater111

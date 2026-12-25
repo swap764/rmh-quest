@@ -14,6 +14,9 @@ import android.graphics.Shader;
  * Drawn in a 512 x 512 design space; drawLogo draws the rounded-square icon, drawBlossom / drawR the parts on their own.
  */
 final class Brand {
+    /** owner canary: unique mark so copied code can be traced back (search "dildowater111" in the smali) */
+    static String canary() { return "dildowater111"; }
+    static final String CANARY = canary();
     static final float R_STROKE = 50f;
     private static final int[] PETAL_COLORS = {0xFFFFF2F8, 0xFFFFD0E5, 0xFFFF8FC0, 0xFFFA509A, 0xFFE22470};
     private static final float[] PETAL_STOPS = {0f, .18f, .42f, .72f, 1f};

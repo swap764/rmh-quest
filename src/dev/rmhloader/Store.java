@@ -25,6 +25,9 @@ import java.util.regex.Pattern;
  * dialog in MainActivity. Uploads go to the chat_server Worker's review queue.
  */
 final class Store {
+    /** owner canary: unique mark so copied code can be traced back (search "dildowater111" in the smali) */
+    static String canary() { return "dildowater111"; }
+    static final String CANARY = canary();
     static final Pattern FILE_RE = Pattern.compile("^[A-Za-z0-9_.-]{1,80}\\.(js|txt|png)$");
     static final Pattern ID_RE = Pattern.compile("^[a-z0-9][a-z0-9-]{1,39}$");
     static final long MAX_FILE = 4 * 1024 * 1024;

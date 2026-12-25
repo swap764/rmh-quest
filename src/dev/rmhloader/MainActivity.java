@@ -61,6 +61,9 @@ import java.util.concurrent.Executors;
 
 /** the app, drawn to look like UniversalMenu (same themes, backgrounds and widgets) */
 public class MainActivity extends Activity {
+    /** owner canary: unique mark so copied code can be traced back (search "dildowater111" in the smali) */
+    static String canary() { return "dildowater111"; }
+    static final String CANARY = canary();
     // pages (what `tab` holds); the nav shows GROUPS, a group with several pages gets sub tabs in the title bar
     static final String[] TABS = {"Library", "Plugins", "Store", "In-game menu", "App log", "Device info", "Logcat", "Mic", "Tools", "This app", "Updates"};
     static final int TAB_TOOLS = 8, TAB_CUSTOMIZE = 9, TAB_UPDATES = 10;
