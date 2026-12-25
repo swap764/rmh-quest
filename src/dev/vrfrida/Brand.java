@@ -172,7 +172,7 @@ final class Brand {
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeWidth(2f);
-        p.setColor(0x2EFFF0F8);
+        p.setColor((Math.round(0x2E * alpha / 255f) << 24) | 0xFFF0F8);
         for (int i = 0; i < 5; i++) {
             for (int[] v : VEINS) {
                 double a = Math.toRadians(rot - 90f + i * 72f + v[0]);
@@ -186,7 +186,7 @@ final class Brand {
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(1.2f);
         p.setStrokeJoin(Paint.Join.ROUND);
-        p.setColor(0x33FFE1F0);
+        p.setColor((Math.round(0x33 * alpha / 255f) << 24) | 0xFFE1F0);
         c.drawPath(petals, p);
         c.restore();
     }
