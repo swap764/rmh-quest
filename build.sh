@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# builds vrfrida.apk (the Quest app) with no gradle: aapt2 + javac + d8 + apksigner from ~/Android/Sdk
+# builds rmhloader.apk (the Quest app) with no gradle: aapt2 + javac + d8 + apksigner from ~/Android/Sdk
 #   ./build.sh            build
 #   ./build.sh install    build and adb install -r
 set -euo pipefail
@@ -23,7 +23,7 @@ fi
 # key the no-root mode signs patched games with. Keep it: repatching a game with the same key installs as an update
 if [ ! -f patchkey/key.pk8 ]; then
     mkdir -p patchkey
-    openssl req -x509 -newkey rsa:2048 -nodes -days 10000 -subj "/CN=vrfrida patch" -keyout patchkey/key.pem -out patchkey/cert.pem 2>/dev/null
+    openssl req -x509 -newkey rsa:2048 -nodes -days 10000 -subj "/CN=rmhloader patch" -keyout patchkey/key.pem -out patchkey/cert.pem 2>/dev/null
     openssl pkcs8 -topk8 -nocrypt -in patchkey/key.pem -outform DER -out patchkey/key.pk8
     openssl x509 -in patchkey/cert.pem -outform DER -out patchkey/cert.der
 fi
@@ -48,7 +48,7 @@ PY
 # native calls propagate faults instead of Frida stealing them (stolen ART faults crash the next GC, see the script)
 python3 patch_bridge_faults.py "$OUT/assets/frida-il2cpp-bridge.js"
 cp assets/appsafety_spoof.js "$OUT/assets/appsafety_spoof.js"
-# agent for com.oculus.vrshell (hides the Quest cursor over vrfrida), bundles frida-java-bridge
+# agent for com.oculus.vrshell (hides the Quest cursor over rmhloader), bundles frida-java-bridge
 [ -d shellagent/node_modules/frida-java-bridge ] || (cd shellagent && npm install --no-audit --no-fund --silent)
 frida-compile shellagent/vrshell_cursor.js -o "$OUT/assets/vrshell_cursor.js" -S -B iife -T none
 cp assets/sysmic.js "$OUT/assets/sysmic.js"   # system-wide mic soundboard (injected into audioserver)
@@ -59,8 +59,8 @@ echo "== menu themes + backgrounds (runs the menu's own theme / background code 
 FRIDA_PY=$(head -1 "$(command -v frida)" | sed 's/^#!//; s/ .*//')
 "$FRIDA_PY" gen_menu_assets.py "$MODS/UniversalMenu.ts" "$OUT/assets/menu"
 
-echo "== seed files (unpacked to /sdcard/vrfrida on first run)"
-# sounds are never bundled (personal music library): the headset gets them from vrfrida.py --sync or the Sounds tab import
+echo "== seed files (unpacked to /sdcard/rmhloader on first run)"
+# sounds are never bundled (personal music library): the headset gets them from rmhloader.py --sync or the Sounds tab import
 # LEAN=1 (release.sh): public download, so no plugins inside either
 cp "$MODS"/patterns/*.png "$OUT/assets/seed/patterns/" 2>/dev/null || true
 if [ -z "${LEAN:-}" ]; then
@@ -86,9 +86,9 @@ UPDATE_REPO=$(cat update_repo.txt 2>/dev/null | tr -d '[:space:]' || true)
 # plugin store: store_repo.txt (owner/repo of universalmenu-store), uploads go to the chat_server Worker (CHAT_URL in the menu)
 STORE_REPO=$(cat store_repo.txt 2>/dev/null | tr -d '[:space:]' || true)
 STORE_UPLOAD=$(grep -oE '^const CHAT_URL *= *"[^"]*"' "$MODS/UniversalMenu.ts" | sed -E 's/.*"([^"]*)"/\1/')
-mkdir -p "$OUT/gen/dev/vrfrida"
-cat > "$OUT/gen/dev/vrfrida/BuildInfo.java" <<JAVA
-package dev.vrfrida;
+mkdir -p "$OUT/gen/dev/rmhloader"
+cat > "$OUT/gen/dev/rmhloader/BuildInfo.java" <<JAVA
+package dev.rmhloader;
 final class BuildInfo { static final String UPDATE_REPO = "$UPDATE_REPO"; static final int VERSION = $VERSION; static final boolean BETA = $BETA;
     static final String STORE_REPO = "$STORE_REPO"; static final String STORE_UPLOAD = "$STORE_UPLOAD"; }
 JAVA
@@ -106,11 +106,11 @@ cp "$GADGET" "$OUT/apk/lib/arm64-v8a/libfrida-gadget.so"
 # NOLIB=1 ./build.sh  -> test build without frida-inject (installs on an x86_64 emulator, for looking at the ui)
 [ -n "${NOLIB:-}" ] || (cd "$OUT/apk" && zip -q -r ../unsigned.apk lib)
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
-KS=vrfrida.keystore
-[ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass vrfrida -keypass vrfrida -alias vrfrida \
-    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=vrfrida" >/dev/null 2>&1
-APK=vrfrida.apk; [ -n "${NOLIB:-}" ] && APK=vrfrida-emu.apk
-"$BT/apksigner" sign --ks "$KS" --ks-pass pass:vrfrida --key-pass pass:vrfrida --out "$APK" "$OUT/aligned.apk"
+KS=rmhloader.keystore
+[ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass rmhloader -keypass rmhloader -alias rmhloader \
+    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=rmhloader" >/dev/null 2>&1
+APK=rmhloader.apk; [ -n "${NOLIB:-}" ] && APK=rmhloader-emu.apk
+"$BT/apksigner" sign --ks "$KS" --ks-pass pass:rmhloader --key-pass pass:rmhloader --out "$APK" "$OUT/aligned.apk"
 ls -la "$APK"
 
 if [ "${1:-}" = install ]; then adb install -r "$APK"; fi

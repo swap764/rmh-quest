@@ -1,23 +1,23 @@
 <p align="center">
-  <img src="art/banner.png" alt="vrfrida: frida mod loader for Quest, right on the headset" width="100%">
+  <img src="art/banner.png" alt="RMH Loader: frida mod loader for Quest, right on the headset" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/idiotthemodder/vrfrida-quest/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/idiotthemodder/vrfrida-quest?style=for-the-badge&logo=github&label=release&color=4f6fd8"></a>
-  <a href="https://github.com/idiotthemodder/vrfrida-quest/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/idiotthemodder/vrfrida-quest/total?style=for-the-badge&logo=android&color=8a63c9"></a>
-  <a href="https://github.com/idiotthemodder/vrfrida-quest/releases"><img alt="latest beta" src="https://img.shields.io/github/v/release/idiotthemodder/vrfrida-quest?include_prereleases&style=for-the-badge&logo=github&label=beta&color=b07ad6"></a>
-  <a href="https://github.com/idiotthemodder/vrfrida-quest/releases/latest"><img alt="release date" src="https://img.shields.io/github/release-date/idiotthemodder/vrfrida-quest?style=for-the-badge&label=released&color=3d8fb8"></a>
-  <a href="https://github.com/idiotthemodder/vrfrida-quest/commits/main"><img alt="last commit" src="https://img.shields.io/github/last-commit/idiotthemodder/vrfrida-quest/main?style=for-the-badge&color=5b8f7a"></a>
+  <a href="https://github.com/swap764/rmh-quest/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/swap764/rmh-quest?style=for-the-badge&logo=github&label=release&color=4f6fd8"></a>
+  <a href="https://github.com/swap764/rmh-quest/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/swap764/rmh-quest/total?style=for-the-badge&logo=android&color=8a63c9"></a>
+  <a href="https://github.com/swap764/rmh-quest/releases"><img alt="latest beta" src="https://img.shields.io/github/v/release/swap764/rmh-quest?include_prereleases&style=for-the-badge&logo=github&label=beta&color=b07ad6"></a>
+  <a href="https://github.com/swap764/rmh-quest/releases/latest"><img alt="release date" src="https://img.shields.io/github/release-date/swap764/rmh-quest?style=for-the-badge&label=released&color=3d8fb8"></a>
+  <a href="https://github.com/swap764/rmh-quest/commits/main"><img alt="last commit" src="https://img.shields.io/github/last-commit/swap764/rmh-quest/main?style=for-the-badge&color=5b8f7a"></a>
   <br>
   <img alt="Meta Quest" src="art/badges/quest.svg">
   <img alt="Android arm64" src="art/badges/android.svg">
   <img alt="frida 17.x" src="art/badges/frida.svg">
   <img alt="root optional" src="art/badges/root.svg">
-  <a href="https://github.com/idiotthemodder/vrfrida-quest"><img alt="repo size" src="https://img.shields.io/github/repo-size/idiotthemodder/vrfrida-quest?style=for-the-badge&color=7a6fa8"></a>
+  <a href="https://github.com/swap764/rmh-quest"><img alt="repo size" src="https://img.shields.io/github/repo-size/swap764/rmh-quest?style=for-the-badge&color=7a6fa8"></a>
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/idiotthemodder/vrfrida-quest/releases/latest/download/vrfrida.apk">Download vrfrida.apk</a></b>
+  <b><a href="https://github.com/swap764/rmh-quest/releases/latest/download/rmhloader.apk">Download rmhloader.apk</a></b>
   &nbsp;·&nbsp; <b><a href="INSTALL.md">How to install</a></b>
   &nbsp;·&nbsp; <a href="#what-you-can-do-with-it">Examples</a>
   &nbsp;·&nbsp; <a href="#the-in-game-menu">Menu</a>
@@ -28,19 +28,19 @@
   &nbsp;·&nbsp; <a href="#build--install">Build</a>
 </p>
 
-# vrfrida Quest app
+# RMH Loader Quest app
 
-A 2D Quest app that does what `vrfrida.py` does, but on the headset with no PC:
+A 2D Quest app that does what `rmhloader.py` does, but on the headset with no PC:
 pick a game → it builds the bridge, pushes plugins / sounds / patterns into the game,
 launches it, waits N seconds after the game process appears, then injects bridge + menu with `frida-inject` (as root).
 
-**With root** (allow vrfrida in SukiSU Nova under Superuser, or accept the Magisk prompt on first open; SELinux permissive helps) you get everything.
+**With root** (allow RMH Loader in SukiSU Nova under Superuser, or accept the Magisk prompt on first open; SELinux permissive helps) you get everything.
 **Without root** the app switches to no-root mode: games are still found automatically, and **Patch + install** puts
 Frida Gadget into the game itself (see [below](#no-root-mode-frida-gadget)).
 
 > [!NOTE]
 > **Who can root?** Quest 2, Quest Pro, Quest 3 and Quest 3S, on the latest Horizon OS too, with [tiramisu](https://github.com/justbytee/tiramisu).
-> The [install guide](INSTALL.md) has every step. **Install vrfrida before you root**, or it may not show up in SukiSU Nova.
+> The [install guide](INSTALL.md) has every step. **Install RMH Loader before you root**, or it may not show up in SukiSU Nova.
 
 <table>
   <tr>
@@ -60,14 +60,14 @@ Frida Gadget into the game itself (see [below](#no-root-mode-frida-gadget)).
 
 A few things people actually use it for:
 
-- **Mod a game without a PC.** Open vrfrida, tap a game, hit **Launch + inject**. The game starts, and the menu shows up
+- **Mod a game without a PC.** Open RMH Loader, tap a game, hit **Launch + inject**. The game starts, and the menu shows up
   in front of you once it's loaded (the delay is per game, e.g. 25 s for games with long loading screens).
 - **Make a heavy game run better.** The **Performance** plugin works in any Unity game: half-res textures, no shadows,
   a lower render scale, an FPS cap, fixed foveation and CPU / GPU level, and it frees memory on every scene change.
   Turning it off puts everything back.
 - **Movement mods.** Fly, speed boost, super jump, teleport gun, noclip, long arms and hand platforms, all from the
   **Mods** tab, each with its own button mapping.
-- **Soundboard in voice chat.** Drop audio files into `/sdcard/vrfrida/sounds/` and play them into the mic from the
+- **Soundboard in voice chat.** Drop audio files into `/sdcard/rmhloader/sounds/` and play them into the mic from the
   **Mic** tab, in party chat and in every game's voice chat.
 - **Get plugins without touching files.** Install from the **Store** tab. Official plugins update by themselves.
 - **Tune the headset.** 120 Hz, a CPU / GPU boost, higher render resolution or Wi-Fi ADB from the **Tools** tab.
@@ -109,7 +109,7 @@ they match what you see in the headset (minus the game behind it).
 
 ## Plugins
 
-Plugins are plain `.js` files in `/sdcard/vrfrida/plugins/`. The `// game:` line at the top says which games get them
+Plugins are plain `.js` files in `/sdcard/rmhloader/plugins/`. The `// game:` line at the top says which games get them
 (`*` = every game). Each one shows up as its own section in the menu's **Plugins** tab, with an on / off switch.
 
 Official plugins in the store right now:
@@ -124,7 +124,7 @@ Official plugins in the store right now:
 
 Community plugins are uploads from other people. They're checked by hand before they're listed, but that isn't a
 security review, so the app shows a scan and the code before every install. See the
-[store repo](https://github.com/idiotthemodder/universalmenu-store) for details.
+[store repo](https://github.com/swap764/universalmenu-store) for details.
 
 ### Writing one
 
@@ -172,7 +172,7 @@ What a plugin gets:
 | Tab | What it does |
 |---|---|
 | **Games** | Every installed game, found automatically. Pick one, set the delay, **Launch + inject** / **Inject now** / **Unload**. No-root: **Patch + install**. |
-| **Plugins** | Turn plugins on / off per game. The `// game:` line decides which ones each game gets, same rules as `vrfrida.py`. |
+| **Plugins** | Turn plugins on / off per game. The `// game:` line decides which ones each game gets, same rules as `rmhloader.py`. |
 | **Store** | Plugin store from the public store repo. Official plugins update themselves. Community plugins show a warning before every install and update. You can also upload plugins for review. |
 | **Menu Look** | Edits the selected game's `imgui_plugins/settings.json`: theme, size, background, pattern, laser, pointer, sounds, saving. Live preview using the menu's own colors and textures. |
 | **Log** | Injector + menu console for the game. **Updates** lives here (self-update from GitHub Releases). |
@@ -203,8 +203,8 @@ Everything is saved in the `applook` pref and has a default, so old installs jus
   so repeats don't get annoying. Volume slider, hover sounds optional.
 - **Cursors**: dot, ring, crosshair, arrow, reticle or diamond, with size, color (accent / white / tertiary / rainbow) and
   an optional trail. The cursor grows over buttons and ripples when you click.
-- **Hide Quest pointer** (root): hides the system's own cursor over vrfrida's panel, so you only see the custom one.
-  `shellagent/vrshell_cursor.js` is injected into `vrshell` and sets the cursor scale to 0 on vrfrida's panel only. A
+- **Hide Quest pointer** (root): hides the system's own cursor over RMH Loader's panel, so you only see the custom one.
+  `shellagent/vrshell_cursor.js` is injected into `vrshell` and sets the cursor scale to 0 on rmhloader's panel only. A
   root watcher re-injects it after a shell restart. It is tied to vrshell internals, so a new Horizon OS build may break it.
 - **Boot screen**: orbit, glitch, pulse or off. Tap to skip.
 - **Style codes**: **Copy style code** / **Paste style code** shares a whole look as a `vrstyle:` string.
@@ -212,7 +212,7 @@ Everything is saved in the `applook` pref and has a default, so old installs jus
 ### Tools (root)
 - **VR runtime**: refresh rate, CPU / GPU level, render resolution, fixed foveation. These apply to apps started
   afterwards and reset on reboot.
-- **Device**: Wi-Fi ADB on `:5555`, proximity sensor off, SELinux toggle, screenshot to `/sdcard/vrfrida/captures/`.
+- **Device**: Wi-Fi ADB on `:5555`, proximity sensor off, SELinux toggle, screenshot to `/sdcard/rmhloader/captures/`.
 - **Selected game**: force stop, clear cache, process info.
 - **Storage**: usage per folder + cleanup.
 - **Root shell** with output.
@@ -224,28 +224,28 @@ The app is drawn like UniversalMenu: same themes, widgets and animated backgroun
 aurora, ..., character pattern). `gen_menu_assets.py` runs the menu's own theme + background code in frida at
 build time and saves the colors / generated textures into the apk, so it stays in step with UniversalMenu.ts.
 
-`NOLIB=1 ./build.sh` makes `vrfrida-emu.apk` without frida-inject, for checking the ui on an x86_64 emulator.
+`NOLIB=1 ./build.sh` makes `rmhloader-emu.apk` without frida-inject, for checking the ui on an x86_64 emulator.
 
 ## No-root mode (Frida Gadget)
 Same patch as `../nonroot/patch_apk.py`, done on the headset (`NoRoot.java`, `ApkPatch.java`, `ElfPatch.java`):
 - every apk of the game (base + splits) is copied raw (no recompressing, ~seconds per GB) and re-signed with
   `patchkey/` (apksig from build-tools, dexed into the app). **Keep `patchkey/`**: repatching with the same key installs
   as an update and keeps the game's data; a new key means uninstalling again.
-- added to `lib/arm64-v8a/`: `libfrida-gadget.so` (`dl/frida-gadget.so`, official 17.27.0), its config, `libvrfrida-loader.js.so`
-  and `libvrfrida-agent.js.so` (bridge + this game's plugins embedded + menu, built at patch time).
+- added to `lib/arm64-v8a/`: `libfrida-gadget.so` (`dl/frida-gadget.so`, official 17.27.0), its config, `librmhloader-loader.js.so`
+  and `librmhloader-agent.js.so` (bridge + this game's plugins embedded + menu, built at patch time).
 - `libmain.so` gets `libfrida-gadget.so` as a DT_NEEDED (new segment for the grown .dynamic/.dynstr, made from PT_NOTE).
 - the loader waits for libil2cpp.so + Menu Delay, then loads the first readable of: `Android/data/<pkg>/files/frida/menu.js`
-  (PC kit `--push-only`), `/sdcard/vrfrida/agents/<pkg>.gadget.js` (**Update mods** writes it; only if the game can read /sdcard),
+  (PC kit `--push-only`), `/sdcard/rmhloader/agents/<pkg>.gadget.js` (**Update mods** writes it; only if the game can read /sdcard),
   the copy in the apk.
 - first install: confirm dialog → OBB moved aside → system uninstall dialog → system install dialog → OBB back.
-  Needs "Install unknown apps" allowed for vrfrida (the app opens that page).
+  Needs "Install unknown apps" allowed for RMH Loader (the app opens that page).
 - games with `extractNativeLibs=false` (uncompressed libs) get a warning: Gadget may not find its config there.
 
 ## App updates (GitHub Releases)
 Log tab -> Updates: set `owner/repo` (default from `update_repo.txt` at build time), Check for updates / Update.
-The app also checks by itself every 6 h. A release tag `v<N>` newer than the installed versionCode with a `vrfrida.apk`
-asset gets offered; the apk must be signed with `vrfrida.keystore` (checked before installing). A `menu.js` asset
-replaces `/sdcard/vrfrida/menu.js` only if it's newer than the local one. The repo must be public.
+The app also checks by itself every 6 h. A release tag `v<N>` newer than the installed versionCode with a `rmhloader.apk`
+asset gets offered; the apk must be signed with `rmhloader.keystore` (checked before installing). A `menu.js` asset
+replaces `/sdcard/rmhloader/menu.js` only if it's newer than the local one. The repo must be public.
 
 **Beta channel.** Turn on **Beta updates** on the Updates tab to also get pre-releases (tagged `v<N>-beta<B>`, e.g.
 `v18-beta4`). Betas are where new stuff gets tested first; the next stable `v<N>` is always newer than its betas
@@ -255,9 +255,9 @@ replaces `/sdcard/vrfrida/menu.js` only if it's newer than the local one. The re
     ./release.sh --beta "what changed"    # pre-release v<N>-beta<B>, beta channel only
 
 ## Build / install
-    ./build.sh              # -> vrfrida.apk  (no gradle: aapt2 + javac + d8 from ~/Android/Sdk)
+    ./build.sh              # -> rmhloader.apk  (no gradle: aapt2 + javac + d8 from ~/Android/Sdk)
     ./build.sh install      # build + adb install -r
-    python ../vrfrida.py --sync   # push the latest menu, plugins, sounds, patterns, bridges to /sdcard/vrfrida
+    python ../rmhloader.py --sync   # push the latest menu, plugins, sounds, patterns, bridges to /sdcard/rmhloader
 
 The apk also carries a copy of the menu, plugins, patterns and sounds from build time, unpacked on first run
 (only into empty folders), so it works even if you never run --sync.
@@ -268,16 +268,16 @@ runs there the first time) into `assets/vrshell_cursor.js`.
 ## What lives where on the headset
 | Path | What |
 |---|---|
-| `/sdcard/vrfrida/menu.js` | compiled UniversalMenu.ts (from --sync; else the copy bundled in the apk) |
-| `/sdcard/vrfrida/plugins/` | all plugins; the `// game:` line picks which get copied into each game (same rules as vrfrida.py) |
-| `/sdcard/vrfrida/sounds/`, `sounds/<pkg>/` | any audio. converted on the headset (MediaCodec) to 24 kHz mono wav in `.sound_cache/` |
-| `/sdcard/vrfrida/patterns/` | menu background patterns |
-| `/sdcard/vrfrida/bridges/<pkg>/` | patched bridge + meta.json. same format as Mods/bridges, rebuilt on the headset when the game updates |
-| `/sdcard/vrfrida/agents/<pkg>.js` | bridge + menu in one file (what frida-inject loads) |
-| `/sdcard/vrfrida/logs/<pkg>.log` | injector + menu console output (shown in the app) |
-| `/sdcard/vrfrida/store/` | store plugins + `installed.json` (`--sync` never touches it) |
-| `/sdcard/vrfrida/captures/` | screenshots from the Tools tab |
-| `/sdcard/vrfrida/logs/vrshell_cursor.log` | Hide Quest pointer agent log |
+| `/sdcard/rmhloader/menu.js` | compiled UniversalMenu.ts (from --sync; else the copy bundled in the apk) |
+| `/sdcard/rmhloader/plugins/` | all plugins; the `// game:` line picks which get copied into each game (same rules as rmhloader.py) |
+| `/sdcard/rmhloader/sounds/`, `sounds/<pkg>/` | any audio. converted on the headset (MediaCodec) to 24 kHz mono wav in `.sound_cache/` |
+| `/sdcard/rmhloader/patterns/` | menu background patterns |
+| `/sdcard/rmhloader/bridges/<pkg>/` | patched bridge + meta.json. same format as Mods/bridges, rebuilt on the headset when the game updates |
+| `/sdcard/rmhloader/agents/<pkg>.js` | bridge + menu in one file (what frida-inject loads) |
+| `/sdcard/rmhloader/logs/<pkg>.log` | injector + menu console output (shown in the app) |
+| `/sdcard/rmhloader/store/` | store plugins + `installed.json` (`--sync` never touches it) |
+| `/sdcard/rmhloader/captures/` | screenshots from the Tools tab |
+| `/sdcard/rmhloader/logs/vrshell_cursor.log` | Hide Quest pointer agent log |
 
 ## How it works
 - bridge: Java port of il2cpp-scan + il2cpp-patch (`Bridge.java`), byte-identical output to the toolkit.
@@ -286,4 +286,4 @@ runs there the first time) into `assets/vrshell_cursor.js`.
   `frida-inject -p PID -s agents/<pkg>.js -R v8`. It outlives the app (Quest pauses 2D apps when a game opens).
   **Unload menu** kills it, which unloads the script.
 - `dl/frida-inject` is the official frida 17.24.3 android-arm64 release, packed as `lib/arm64-v8a/libfrida-inject.so`.
-- signing key: `vrfrida.keystore` (keep it, or updates need an uninstall first).
+- signing key: `rmhloader.keystore` (keep it, or updates need an uninstall first).

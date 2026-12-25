@@ -1,13 +1,13 @@
 // Injected (eternalized) into com.oculus.vrshell by the app's root watcher (Core.startShellCursor).
-// Hides the Quest's own panel cursor over vrfrida only, so the app's custom cursor is the only one:
+// Hides the Quest's own panel cursor over rmhloader only, so the app's custom cursor is the only one:
 // vrshell's ShellApplication.nativeUpdateMorphCursorScale(scale, panelId) scales the cursor per panel; 0 = invisible.
 // Which panel: the app puts its window's persistableToken (dumpsys volumetric_window) in the system property
-// debug.vrfrida.cursor ("" = feature off). vrshell keeps VolumetricWindowToken -> [panelId] in the static map X.028.A02.
-// Panels that stop matching (vrfrida closed, setting off) get scale 1 back, so no other app ever inherits it.
+// debug.rmhloader.cursor ("" = feature off). vrshell keeps VolumetricWindowToken -> [panelId] in the static map X.028.A02.
+// Panels that stop matching (rmhloader closed, setting off) get scale 1 back, so no other app ever inherits it.
 // Needs re-checking after a vrshell update (obfuscated names: X.028.A02).
 import Java from "frida-java-bridge";
 
-const PROP = "debug.vrfrida.cursor";
+const PROP = "debug.rmhloader.cursor";
 const getProp = new NativeFunction(Module.getGlobalExportByName("__system_property_get"), "int", ["pointer", "pointer"]);
 const nameBuf = Memory.allocUtf8String(PROP), valBuf = Memory.alloc(128);
 function prop() { getProp(nameBuf, valBuf); return valBuf.readUtf8String().trim(); }
@@ -44,6 +44,6 @@ function tick() {
     });
 }
 
-if (globalThis.__vrfridaCursor) clearInterval(globalThis.__vrfridaCursor);
-globalThis.__vrfridaCursor = setInterval(() => { try { tick(); } catch (e) { console.log("[vrshell cursor] tick: " + e); } }, 700);
+if (globalThis.__rmhloaderCursor) clearInterval(globalThis.__rmhloaderCursor);
+globalThis.__rmhloaderCursor = setInterval(() => { try { tick(); } catch (e) { console.log("[vrshell cursor] tick: " + e); } }, 700);
 console.log("[vrshell cursor] loaded, property " + PROP + " = '" + prop() + "'");

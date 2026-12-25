@@ -1,0 +1,4041 @@
+package dev.rmhloader;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.PopupWindow;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+
+import org.json.JSONObject;
+
+import java.io.File;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** the app, drawn to look like UniversalMenu (same themes, backgrounds and widgets) */
+public class MainActivity extends Activity {
+    // pages (what `tab` holds); the nav shows GROUPS, a group with several pages gets sub tabs in the title bar
+    static final String[] TABS = {"Library", "Plugins", "Store", "In-game menu", "App log", "Device info", "Logcat", "Mic", "Tools", "This app", "Updates"};
+    static final int TAB_TOOLS = 8, TAB_CUSTOMIZE = 9, TAB_UPDATES = 10;
+    static final String[] GROUPS = {"Games", "Store", "Look", "Logs", "Tools", "Updates"};
+    static final String[] GROUP_ICONS = {"games", "store", "palette", "article", "terminal", "sync"};
+    static final int[][] GROUP_PAGES = {{0, 1}, {2}, {3, TAB_CUSTOMIZE}, {4, 6}, {TAB_TOOLS, 7, 5}, {TAB_UPDATES}};
+    final int[] groupLast = {0, 2, 3, 4, TAB_TOOLS, TAB_UPDATES};   // the page each group opens on (the last one used)
+
+    static int group(int page) {
+        for (int g = 0; g < GROUP_PAGES.length; g++) for (int pg : GROUP_PAGES[g]) if (pg == page) return g;
+        return 0;
+    }
+
+    static final class Game {
+        ApplicationInfo ai; String label; Bitmap icon; String fp = ""; String bridge = "?"; boolean running, injected, fav, patched, outdated; long patchVer;
+    }
+
+    final Handler ui = new Handler(Looper.getMainLooper());
+    final ExecutorService bg = Executors.newSingleThreadExecutor();   // launch / inject / bridge jobs (one at a time)
+    final ExecutorService io = Executors.newSingleThreadExecutor();   // quick reads: status, settings.json (never stuck behind a job)
+    final List<Game> games = new ArrayList<>();
+    final StringBuilder appLog = new StringBuilder();
+    final List<View> actions = new ArrayList<>();
+    Core core;
+    NoRoot noRoot;
+    Updater updater;
+    Updater.Release update;               // newer release found by the last check, null = none
+    Store store;
+    volatile int storeWaiting;            // community plugin updates waiting for review
+    volatile boolean storeLoading;
+    int storeFilter = 0;                  // 0 = selected game, 1 = all games
+    MenuLook look;
+    MenuCfg appLook, gameCfg, globalCfg;  // appLook: app-only prefs (colors source, animation). globalCfg: the synced look
+    String gameCfgFor = "", gameCfgState = "";
+    dev.rmhloader.Settings cfg;
+    Game sel;
+    boolean busy, rootOk;
+    int tab = 0, lookScope = 0;           // lookScope 0 = all games (synced), 1 = the selected game only
+    String status = "starting...", uxpKey = "", search = "";
+    final int[] scrollY = new int[TABS.length];
+    ScrollView tabScroll;
+    LinearLayout gameList;
+    TextView statusView, logView, miniLog;
+    Map<String, float[]> C;               // colors the widgets were built with
+
+    final Runnable poll = new Runnable() {
+        @Override public void run() { refreshLogs(); snapIfAsked(); ui.postDelayed(this, 1000); }
+    };
+    final Runnable saveGame = () -> flushSave();
+
+    /** dev: `adb shell touch /sdcard/rmhloader/.snap` -> the app draws ONLY its own window into /sdcard/rmhloader/snap.png
+     *  (a headset screenshot would include the passthrough camera; this can't) */
+    void snapIfAsked() {
+        File trig = new File(Paths.ROOT, ".snap");
+        if (!trig.exists()) return;
+        String want = "";
+        try { want = new String(Files.read(trig), "UTF-8").trim(); } catch (Exception ignored) {}
+        trig.delete();
+        if (want.matches("[0-9]") && Integer.parseInt(want) != tab) { goTab(Integer.parseInt(want)); ui.postDelayed(() -> { try { Files.write(trig, new byte[0]); } catch (Exception ignored) {} }, 1500); return; }
+        try {
+            View v = getWindow().getDecorView();
+            Bitmap b = Bitmap.createBitmap(v.getWidth(), v.getHeight(), Bitmap.Config.ARGB_8888);
+            v.draw(new Canvas(b));
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(new File(Paths.ROOT, "snap.png"))) { b.compress(Bitmap.CompressFormat.PNG, 100, o); }
+        } catch (Throwable e) {
+            log("snap failed: " + e);
+            try { Files.write(new File(Paths.ROOT, "snap.err"), android.util.Log.getStackTraceString(e).getBytes("UTF-8")); } catch (Exception ignored) {}
+        }
+    }
+
+    // ================================================================ lifecycle
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        core = new Core(this, this::log);
+        sysMic = new SysMic(this, core);
+        Core.loadMicGames(this);
+        Sounds.maxSec = dev.rmhloader.Settings.prefs(this).getInt("soundMaxSec", 0);
+        updater = new Updater(this, this::log);
+        store = new Store(this, this::log);
+        noRoot = new NoRoot(this, this::log, () -> { setBusy(false); bg.execute(this::scanGames); });
+        look = new MenuLook(this);
+        appLook = MenuCfg.parse(look, dev.rmhloader.Settings.prefs(this).getString("applook", "{}"));
+        globalCfg = MenuCfg.parse(look, dev.rmhloader.Settings.globalLook(this));
+        st = new AppStyle(appLook.root);
+        String introBg = null, introPack = null;
+        if (!dev.rmhloader.Settings.prefs(this).getBoolean("m3xIntro", false)) {
+            introBg = st.bg(); introPack = st.sfxPack();
+            st.put("appBg", "material"); st.put("sfxPack", "material");
+            dev.rmhloader.Settings.prefs(this).edit().putBoolean("m3xIntro", true).apply();
+            appLookChanged(false);
+        }
+        sfx = new UiSfx(this);
+        uxpKey = uxpSignature();
+        buildHost();
+        rebuild();
+        if (b == null && !st.boot().equals("off")) showBoot(true);
+        else configureSfx(false);
+        bg.execute(() -> { try { startup(); } finally { ui.post(this::bootReady); } });
+        if (introBg != null && !(introBg.equals("material") && introPack.equals("material"))) {
+            final String ob = introBg, op = introPack;
+            ui.postDelayed(() -> snack("New: Material shapes background + Material sounds", "Undo", () -> {
+                st.put("appBg", ob); st.put("sfxPack", op); styleChanged(true);
+            }), 3500);
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (pendingAuto != null) ui.postDelayed(() -> { if (pendingAuto != null) pendingAuto.run(); }, 2500);
+        String k = uxpSignature();
+        if (!k.equals(uxpKey)) { uxpKey = k; rebuild(); }       // UXpatcher colors changed while we were away
+        // a launch may have taken in-game look edits into the synced look (Core.pullLook): don't save over them with a stale copy
+        String gl = dev.rmhloader.Settings.globalLook(this);
+        if (globalCfg != null && !gl.equals(globalCfg.root.toString())) { globalCfg = MenuCfg.parse(look, gl); if (!menuColorSig().equals(colorSig)) rebuild(); }
+        ui.post(poll);
+        // throttled: a Magisk toast / notification pauses + resumes us, and refreshing calls su again (which toasts again)
+        long now = System.currentTimeMillis();
+        // throttled with the status refresh: su on every resume can loop with Magisk's toast
+        if (rootOk && now - lastResumeRefresh > 15000) { lastResumeRefresh = now; io.execute(this::refreshStatus); syncQuestPointer(); }
+    }
+    long lastResumeRefresh = System.currentTimeMillis();
+    String shownSig = "";
+
+    @Override protected void onPause() {
+        super.onPause();
+        resumed = false;
+        ui.removeCallbacks(poll);
+        flushSave();
+    }
+
+    String uxpSignature() { return MenuLook.uxp(this, "bg_color") + "|" + MenuLook.uxp(this, "accent_color") + "|" + MenuLook.uxp(this, "text_color"); }
+
+    void startup() {
+        log("checking root (accept the Magisk prompt if one shows up)");
+        rootOk = Root.available();
+        if (!rootOk) { try { Thread.sleep(1500); } catch (InterruptedException ignored) {} rootOk = Root.available(); }
+        log(rootOk ? "root ok" : "root check failed");
+        if (rootOk) { String err = Updater.lastRootInstallError(); if (err != null) log("the last update didn't install: " + err); }
+        autoCheckUpdate();   // after the root check: with root a found update installs by itself
+        if (!rootOk) {
+            log("no root: no-root mode. Pick a game and use Patch + install (puts Frida Gadget into the game, no root needed)");
+            ui.post(this::rebuild);
+        }
+        if (!Environment.isExternalStorageManager()) {
+            if (rootOk) Root.sh("appops set --uid " + getPackageName() + " MANAGE_EXTERNAL_STORAGE allow");
+            if (!Environment.isExternalStorageManager()) {
+                log(rootOk ? "couldn't grant all-files access with root, opening the settings page for it" : "allow all-files access for rmhloader (for /sdcard/rmhloader), then open the app again");
+                ui.post(() -> startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))));
+                return;
+            }
+        }
+        core.seedIfEmpty();
+        autoStoreUpdate();
+        String news = Stats.whatsNew(this);
+        if (!news.isEmpty()) ui.post(() -> whatsNewDialog(news));
+        core.writeSpoofScript();        // appsafety spoof script on disk, ready for a launch
+        look.bitmaps.clear();          // pattern pngs exist now
+        if (rootOk && !new File(core.injector()).isFile()) log("frida-inject is missing from the app (" + core.injector() + "), rebuild the apk");
+        if (rootOk) core.syncLibWatcher();
+        if (rootOk) ui.post(this::syncQuestPointer);
+        scanGames();
+    }
+
+    /**
+     * finds Unity il2cpp games. Whether an apk has libil2cpp.so (and its fingerprint) is cached per apk path + update time,
+     * so only new / updated apps get their zip opened (it used to open every installed app's apk on every refresh)
+     */
+    void scanGames() {
+        setStatus("looking for Unity il2cpp games...");
+        PackageManager pm = getPackageManager();
+        SharedPreferences sp = dev.rmhloader.Settings.prefs(this);
+        SharedPreferences.Editor ed = sp.edit();
+        Set<String> favs = dev.rmhloader.Settings.favorites(this);
+        List<Game> found = new ArrayList<>();
+        long appVer = NoRoot.appVersion(this);
+        int px = dp(44);
+        for (PackageInfo pi : pm.getInstalledPackages(0)) {
+            ApplicationInfo ai = pi.applicationInfo;
+            if (ai == null || (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0 || ai.packageName.equals(getPackageName())) continue;
+            if (Core.SYSTEM.matcher(ai.packageName).find()) continue;
+            String want = ai.sourceDir + "|" + pi.lastUpdateTime + "|";
+            String c = sp.getString("scan2:" + ai.packageName, null), fp;
+            long patchVer;
+            // cache: <apk>|<updated>|<bridge fingerprint>#pv<rmhloader version that patched it, 0 = not patched, -1 = older than v10>
+            int at = c != null && c.startsWith(want) ? c.indexOf("#pv", want.length()) : -1;
+            if (at >= 0) { fp = c.substring(want.length(), at); patchVer = Long.parseLong(c.substring(at + 3)); }
+            else {
+                Bridge.Lib lib = Bridge.findLib(ai);
+                fp = lib == null ? "-" : lib.fingerprint();
+                patchVer = lib == null ? 0 : NoRoot.patchVersion(ai);
+                ed.putString("scan2:" + ai.packageName, want + fp + "#pv" + patchVer);
+            }
+            boolean patched = patchVer != 0;
+            if (fp.equals("-") || pm.getLaunchIntentForPackage(ai.packageName) == null) continue;
+            Game g = new Game();
+            g.ai = ai;
+            g.fp = fp;
+            g.patched = patched;
+            g.outdated = patched && patchVer < appVer;
+            g.patchVer = patchVer;
+            g.label = String.valueOf(pm.getApplicationLabel(ai));
+            g.icon = iconBitmap(pm.getApplicationIcon(ai), px);
+            g.fav = favs.contains(ai.packageName);
+            found.add(g);
+        }
+        ed.apply();
+        sortGames(found);
+        ui.post(() -> {
+            String keep = sel != null ? sel.ai.packageName : null;
+            synchronized (games) { games.clear(); games.addAll(found); }
+            Game again = null;
+            for (Game g : found) if (g.ai.packageName.equals(keep)) again = g;
+            if (again != null) { sel = again; rebuild(); }
+            else if (!games.isEmpty()) select(games.get(0));
+            else rebuild();
+        });
+        refreshStatus();
+    }
+
+    static void sortGames(List<Game> l) {
+        Collections.sort(l, (a, c) -> a.fav != c.fav ? (a.fav ? -1 : 1) : a.label.compareToIgnoreCase(c.label));
+    }
+
+    /** small bitmap once, instead of drawing the full-size adaptive icon drawable on every rebuild */
+    static Bitmap iconBitmap(Drawable d, int px) {
+        try {
+            Bitmap b = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b);
+            d.setBounds(0, 0, px, px);
+            d.draw(c);
+            return b;
+        } catch (Exception e) { return null; }
+    }
+
+    void refreshStatus() {
+        Core.Status st = rootOk ? Core.status() : new Core.Status();
+        List<Game> snapshot;
+        synchronized (games) { snapshot = new ArrayList<>(games); }
+        for (Game g : snapshot) {
+            g.running = st.running.contains(g.ai.packageName);
+            g.injected = st.injected.contains(g.ai.packageName);
+            g.bridge = Bridge.stateCached(g.ai, g.fp);
+            if (rootOk) try { Stats.poll(this, g.ai.packageName, g.running, g.injected, true, this::log); } catch (Exception e) { log("launch stats: " + e.getMessage()); }
+        }
+        status = snapshot.size() + " games  ·  " + syncInfo();
+        StringBuilder sig = new StringBuilder(status);
+        for (Game g : snapshot) sig.append('|').append(g.ai.packageName).append(g.bridge).append(g.running).append(g.injected);
+        String newSig = sig.toString();
+        ui.post(() -> {
+            if (newSig.equals(shownSig)) { updateStatusLine(); return; }     // nothing changed: don't rebuild (it eats taps)
+            shownSig = newSig;
+            if (tab == 0 && gameList != null) { fillGameList(); refreshDetailHeader(); updateStatusLine(); }
+            else rebuild();
+        });
+    }
+
+    /** when the PC last ran `rmhloader.py --sync` (it writes /sdcard/rmhloader/.sync.json), else the menu file's date */
+    static String syncInfo() {
+        SimpleDateFormat f = new SimpleDateFormat("MMM d HH:mm", Locale.US);
+        File s = new File(Paths.ROOT, ".sync.json");
+        if (s.isFile()) {
+            try {
+                JSONObject o = new JSONObject(new String(Files.read(s), java.nio.charset.StandardCharsets.UTF_8));
+                long t = o.optLong("time", s.lastModified() / 1000) * 1000;
+                String v = o.optString("menuVersion", "");
+                return "PC sync " + f.format(new Date(t)) + (v.isEmpty() ? "" : " (menu " + v + ")") + "  ·  " + o.optInt("plugins", 0) + " plugins";
+            } catch (Exception ignored) {}
+        }
+        return Paths.MENU.isFile() ? "menu from " + f.format(new Date(Paths.MENU.lastModified())) : "bundled menu (run rmhloader.py --sync on the PC)";
+    }
+
+    // ================================================================ selection + menu settings file
+    void select(Game g) {
+        flushSave();
+        sel = g;
+        cfg = dev.rmhloader.Settings.load(this, g.ai.packageName);
+        gameCfg = null;
+        gameCfgFor = g.ai.packageName;
+        gameCfgState = "loading...";
+        rebuild();
+        if (rootOk) loadGameCfg(g);
+    }
+
+    void loadGameCfg(Game g) {
+        io.execute(() -> {
+            String text = Core.readSettings(g.ai.packageName);
+            MenuCfg c = MenuCfg.parse(look, text);
+            ui.post(() -> {
+                if (sel != g) return;
+                gameCfg = c;
+                gameCfgState = text.trim().isEmpty() ? "no settings.json yet: showing the menu defaults (saved on first change)" : "loaded from the game";
+                if (tab == 3) rebuild();
+            });
+        });
+    }
+
+    void gameChanged(boolean restyle) {
+        gameCfgState = "unsaved changes...";
+        ui.removeCallbacks(saveGame);
+        ui.postDelayed(saveGame, 800);
+        if (restyle) rebuild();
+    }
+
+    /** write the selected game's settings.json now if there are pending changes */
+    void flushSave() {
+        ui.removeCallbacks(saveGame);
+        if (gameCfg == null || sel == null || !gameCfgState.startsWith("unsaved")) return;
+        String pkg = sel.ai.packageName, text = gameCfg.root.toString();
+        Game g = sel;
+        gameCfgState = "saving...";
+        io.execute(() -> {
+            boolean ok = Core.writeSettings(pkg, text);
+            ui.post(() -> {
+                if (sel == g) gameCfgState = ok ? "saved to the game" + (g.injected ? " (the running menu may overwrite it, unload first)" : "") : "couldn't save (no root?)";
+                if (!ok) log("couldn't write " + Core.settingsPath(pkg));
+                updateStatusLine();
+            });
+        });
+    }
+
+    void globalChanged(boolean restyle) {
+        dev.rmhloader.Settings.saveGlobalLook(this, globalCfg.root.toString());
+        if (restyle || !menuColorSig().equals(colorSig)) rebuild();   // the app follows the menu's colors
+    }
+
+    String colorSig = "";
+
+    /** what the app's colors depend on in the synced menu look (theme + Material You seed / mode) */
+    String menuColorSig() {
+        if (!st.theme().equals("menu") && !st.mode().equals("menu")) return "";
+        JSONObject m = globalCfg.menu(), m3 = m == null ? null : m.optJSONObject("m3");
+        return globalCfg.str("theme") + "|" + (m3 == null ? "" : m3.optInt("mode") + "," + m3.optDouble("hue") + "," + m3.optDouble("chroma") + "," + m3.optString("pic"));
+    }
+
+    void appLookChanged(boolean restyle) {
+        dev.rmhloader.Settings.prefs(this).edit().putString("applook", appLook.root.toString()).apply();
+        if (restyle) rebuild();
+    }
+
+    /** copy the synced look into every game that follows it, right now (otherwise it happens on each launch) */
+    void applyLookToAll() {
+        if (!rootOk || busy) return;
+        List<Game> snapshot;
+        synchronized (games) { snapshot = new ArrayList<>(games); }
+        String gj = globalCfg.root.toString();
+        setBusy(true);
+        log("── apply the synced look to every game");
+        io.execute(() -> {
+            int n = 0, skipped = 0, running = 0;
+            for (Game g : snapshot) {
+                if (!dev.rmhloader.Settings.load(this, g.ai.packageName).followGlobal) { skipped++; continue; }
+                if (Core.applyLook(g.ai.packageName, gj)) { Core.lookSent(this, g.ai.packageName, gj); n++; if (g.injected) running++; }
+            }
+            log("synced look written to " + n + " game(s)" + (skipped > 0 ? ", " + skipped + " keep their own look" : "")
+                    + (running > 0 ? ". " + running + " have the menu running and may overwrite it, unload or relaunch them" : ""));
+            int fn = n;
+            ui.post(() -> {
+                setBusy(false);
+                if (sel != null && tab == 3 && lookScope == 1) loadGameCfg(sel);
+                if (fn == 0 && globalCfg.menu().length() == 0) log("nothing to apply yet: change something under All games first");
+            });
+        });
+    }
+
+    // ================================================================ which look is showing
+    boolean animateBg() { return appLook.root.optBoolean("animate", true); }
+
+    /** the settings the window background follows: the synced look, or the selected game's while editing that */
+    MenuCfg shownCfg() {
+        if (tab == 3 && lookScope == 1 && gameCfg != null) return gameCfg;
+        return globalCfg;
+    }
+
+    String shownThemeId() { return shownCfg().str("theme"); }
+
+    /** the menu's own colors (for the menu preview in the Menu Look tab only) */
+    Map<String, float[]> menuColorsNow() {
+        double speed = shownCfg().root.optDouble("rainbowSpeed", 0.05);
+        return look.colors(shownThemeId(), this, (float) speed);
+    }
+
+    Map<String, Integer> S;               // Material 3 roles (M3.scheme): UXpatcher's colors, or Meta's
+
+    /** app colors: Material 3, from UXpatcher when it's installed (or chosen), else Meta blue */
+    Map<String, float[]> colorsNow() {
+        S = st.scheme(this, look, globalCfg);
+        colorSig = menuColorSig();
+        return M3.legacy(S);
+    }
+
+    int m3(String role) { Integer c = S.get(role); return c == null ? 0xFFFF00FF : c; }
+
+    int col(String key) { return MenuLook.argb(C.get(key)); }
+    int col(String key, float alphaMul) { return MenuLook.argb(C.get(key), alphaMul); }
+
+    // ================================================================ jobs
+    interface Job { void run(Game g) throws Exception; }
+
+    void job(String what, Job j) {
+        if (!rootOk) { log(what + " needs root (Magisk). Without root: Launch works, the menu loads in games done with Patch + install"); return; }
+        job(what, j, false);
+    }
+
+    /** keepBusy: the job hands off to the install flow, which clears busy itself when it ends */
+    void job(String what, Job j, boolean keepBusy) {
+        if (sel == null || busy) return;
+        cfg.save(this, sel.ai.packageName);
+        flushSave();
+        Game g = sel;
+        setBusy(true);
+        sfx.play("start");
+        log("── " + what + ": " + g.label);
+        // the settings.json save runs on io; wait for it so the menu reads the new settings
+        io.execute(() -> bg.execute(() -> {
+            boolean ok = false;
+            try { j.run(g); ok = true; }
+            catch (Throwable e) { log("error: " + e); }
+            finally {
+                boolean fok = ok;
+                if (!(ok && keepBusy)) ui.post(() -> setBusy(false));
+                ui.post(() -> sfx.play(fok ? "success" : "error"));
+                if (fok) snack(cap(what) + " done  ·  " + g.label, null, null);
+                else snack(cap(what) + " failed  ·  " + g.label, "View log", () -> goTab(4));
+                refreshStatus();
+            }
+        }));
+    }
+
+    static String cap(String s) { return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1); }
+
+    // ---------------------------------------------------------------- native libs (root)
+    static final int REQ_PICK_LIB = 4712;
+    String libPickPkg;
+
+    void pickLib() {
+        if (sel == null || !rootOk) return;
+        libPickPkg = sel.ai.packageName;
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try { startActivityForResult(i, REQ_PICK_LIB); }
+        catch (Exception e) { log("no file picker on this headset: put the .so in " + Core.libsDir(libPickPkg) + " by hand"); }
+    }
+
+    void onLibPicked(int res, Intent data) {
+        String pkg = libPickPkg;
+        if (res != RESULT_OK || data == null || data.getData() == null || pkg == null) return;
+        Uri uri = data.getData();
+        io.execute(() -> {
+            String name = null;
+            try (android.database.Cursor c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst()) name = c.getString(0);
+            } catch (Exception ignored) {}
+            try {
+                File f = core.importLib(pkg, uri, name);
+                log("added " + f.getName() + " for " + pkg + ": it loads every time the game starts");
+                core.syncLibWatcher();
+                if (!core.pidOf(pkg).isEmpty()) log("the game is running now: restart it to load the new lib");
+            } catch (Exception e) {
+                log("couldn't add that lib: " + e.getMessage());
+            }
+            ui.post(this::rebuild);
+        });
+    }
+
+    // ---------------------------------------------------------------- sounds (every game)
+    static final int REQ_PICK_SOUNDS = 4713;
+
+    /** rmhloader has all-files access, so it lists the headset's audio itself (Quest's system picker often shows nothing) */
+    void pickSounds() {
+        io.execute(() -> {
+            List<File> found = new ArrayList<>();
+            File sd = Environment.getExternalStorageDirectory();
+            if (Environment.isExternalStorageManager()) {
+                File[] top = sd.listFiles();
+                if (top != null) for (File d : top) {
+                    String n = d.getName();
+                    // skip Android/ (other apps' data), our own folders and hidden ones
+                    if (n.startsWith(".") || n.equals("Android") || n.equals("rmhloader")) continue;
+                    if (d.isFile()) { if (Sounds.isAudio(n)) found.add(d); }
+                    else findAudio(d, 4, found);
+                }
+            }
+            found.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            ui.post(() -> showSoundList(found, sd));
+        });
+    }
+
+    static void findAudio(File dir, int depth, List<File> out) {
+        if (depth < 0 || out.size() >= 500) return;
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            if (f.getName().startsWith(".")) continue;
+            if (f.isDirectory()) findAudio(f, depth - 1, out);
+            else if (Sounds.isAudio(f.getName())) out.add(f);
+        }
+    }
+
+    void showSoundList(List<File> found, File sd) {
+        M3Dialog b = new M3Dialog().title("Add sounds");
+        if (found.isEmpty()) {
+            b.message("No audio files found on the headset (mp3 / ogg / wav / m4a / flac...).\n\nPut some in the Download or Music folder (browser download, SideQuest, USB), or look with the system file picker.")
+             .positive("System picker", (d, w) -> systemSoundPicker())
+             .negative("Close", null).show();
+            return;
+        }
+        String[] labels = new String[found.size()];
+        String root = sd.getPath() + "/";
+        for (int k = 0; k < labels.length; k++) {
+            File f = found.get(k);
+            labels[k] = f.getName() + "   (" + f.getParent().replace(root, "").replace(sd.getPath(), "") + ", " + Math.max(1, f.length() / 1024) + " KB)";
+        }
+        boolean[] on = new boolean[labels.length];
+        b.multiChoice(labels, on, (d, k, v) -> on[k] = v)
+         .positive("Add", (d, w) -> {
+             List<File> pick = new ArrayList<>();
+             for (int k = 0; k < on.length; k++) if (on[k]) pick.add(found.get(k));
+             if (pick.isEmpty()) return;
+             io.execute(() -> {
+                 int added = 0;
+                 for (File f : pick) {
+                     try { File o = core.importSound(Uri.fromFile(f), f.getName()); log("added sound " + o.getName()); added++; }
+                     catch (Exception e) { log("couldn't add " + f.getName() + ": " + e.getMessage()); }
+                 }
+                 if (added > 0) pushSoundsNow();
+                 ui.post(this::rebuild);
+             });
+         })
+         .neutral("System picker", (d, w) -> systemSoundPicker())
+         .negative("Cancel", null).show();
+    }
+
+    /** fallback: the system picker, showing every file type (importSound checks the extension) */
+    void systemSoundPicker() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try { startActivityForResult(i, REQ_PICK_SOUNDS); }
+        catch (Exception e) { log("no file picker on this headset: put the sounds in " + Paths.SOUNDS + " by hand"); }
+    }
+
+    void onSoundsPicked(int res, Intent data) {
+        if (res != RESULT_OK || data == null) return;
+        List<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) for (int k = 0; k < data.getClipData().getItemCount(); k++) uris.add(data.getClipData().getItemAt(k).getUri());
+        else if (data.getData() != null) uris.add(data.getData());
+        if (uris.isEmpty()) return;
+        io.execute(() -> {
+            int added = 0;
+            for (Uri uri : uris) {
+                String name = null;
+                try (android.database.Cursor c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (c != null && c.moveToFirst()) name = c.getString(0);
+                } catch (Exception ignored) {}
+                try { File f = core.importSound(uri, name); log("added sound " + f.getName()); added++; }
+                catch (Exception e) { log("couldn't add " + (name == null ? "that file" : name) + ": " + e.getMessage()); }
+            }
+            if (added > 0) pushSoundsNow();
+            ui.post(this::rebuild);
+        });
+    }
+
+    /** io thread */
+    void pushSoundsNow() {
+        if (!rootOk && !noRoot.canInstall()) {
+            log("sounds are saved in " + Paths.SOUNDS + ". To put them in games without root, allow \"Install unknown apps\" for rmhloader (that lets it write Android/obb), reopen rmhloader, then press Push to all games");
+            ui.post(noRoot::openInstallPermission);
+            return;
+        }
+        List<String> pkgs = new ArrayList<>();
+        synchronized (games) { for (Game g : games) pkgs.add(g.ai.packageName); }
+        log("── pushing sounds to " + pkgs.size() + " game(s)");
+        core.pushSoundsToAll(pkgs, rootOk);
+    }
+
+    // ---------------------------------------------------------------- sound manager (play / rename / delete)
+    android.media.MediaPlayer preview;
+
+    void stopPreview() {
+        if (preview != null) { try { preview.stop(); } catch (Exception ignored) {} preview.release(); preview = null; }
+    }
+
+    void playPreview(File f) {
+        stopPreview();
+        try {
+            preview = new android.media.MediaPlayer();
+            preview.setDataSource(f.getPath());
+            preview.setOnCompletionListener(mp -> stopPreview());
+            preview.prepare();
+            int max = Sounds.maxSec * 1000;
+            preview.start();
+            if (max > 0) { final android.media.MediaPlayer mine = preview; ui.postDelayed(() -> { if (preview == mine) stopPreview(); }, max); }
+        } catch (Exception e) { log("can't play " + f.getName() + ": " + e.getMessage()); stopPreview(); }
+    }
+
+    static List<File> soundFiles() {
+        List<File> out = new ArrayList<>();
+        File[] fs = Paths.SOUNDS.listFiles();
+        if (fs != null) for (File f : fs) if (f.isFile() && Sounds.isAudio(f.getName())) out.add(f);
+        out.sort((a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        return out;
+    }
+
+    void soundManager() {
+        final boolean[] changed = {false};
+        LinearLayout list = vbox();
+        list.setPadding(dp(16), dp(8), dp(16), dp(8));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(list);
+        M3Dialog dlg = new M3Dialog()
+                .title("Sounds (" + soundCount() + ")")
+                .view(sv)
+                .positive("Done", null);
+        Runnable[] fill = new Runnable[1];
+        fill[0] = () -> {
+            list.removeAllViews();
+            List<File> fs = soundFiles();
+            if (fs.isEmpty()) list.addView(text("No sounds yet: use Add sounds.", 14, col("TextDisabled")));
+            long total = 0;
+            for (File f : fs) {
+                total += f.length();
+                LinearLayout r = new LinearLayout(this);
+                r.setOrientation(LinearLayout.HORIZONTAL);
+                r.setGravity(Gravity.CENTER_VERTICAL);
+                r.setPadding(0, dp(3), 0, dp(3));
+                TextView n = text(f.getName() + "   " + Math.max(1, f.length() / 1024) + " KB", 14, col("Text"));
+                n.setSingleLine(true);
+                n.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                r.addView(n, new LinearLayout.LayoutParams(0, -2, 1));
+                r.addView(button("Play", false, v -> playPreview(f), false));
+                r.addView(button("Rename", false, v -> renameSound(f, () -> { changed[0] = true; fill[0].run(); }), false));
+                r.addView(dangerButton("Delete", v -> new M3Dialog()
+                        .message("Delete " + f.getName() + "?\n\nIt's removed from every game on the next push. The original file you picked stays where it was.")
+                        .positive("Delete", (x, w) -> { stopPreview(); if (f.delete()) { changed[0] = true; log("deleted sound " + f.getName()); } fill[0].run(); })
+                        .negative("Cancel", null).show()));
+                list.addView(r);
+            }
+            dlg.title("Sounds (" + fs.size() + ", " + DeviceInfo.mb(total) + ")");
+        };
+        fill[0].run();
+        dlg.setOnDismissListener(x -> {
+            stopPreview();
+            if (changed[0]) { io.execute(this::pushSoundsNow); ui.post(this::rebuild); }
+        });
+        dlg.show();
+        dlg.size(dp(900), dp(700));
+    }
+
+    static List<File> fontFiles() {
+        List<File> out = new ArrayList<>();
+        File[] fs = Paths.FONTS.listFiles();
+        if (fs != null) for (File f : fs) if (f.isFile() && f.getName().toLowerCase().matches(".*\\.(ttf|otf)$")) out.add(f);
+        Collections.sort(out);
+        return out;
+    }
+
+    /** the shared font library: each name drawn in its own font, delete removes it from the library and (root) every game */
+    void fontManager() {
+        LinearLayout list = vbox();
+        list.setPadding(dp(16), dp(8), dp(16), dp(8));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(list);
+        M3Dialog dlg = new M3Dialog().title("Fonts").view(sv).positive("Done", null);
+        Runnable[] fill = new Runnable[1];
+        fill[0] = () -> {
+            list.removeAllViews();
+            List<File> fs = fontFiles();
+            if (fs.isEmpty()) list.addView(text("No fonts yet. In the menu: Text & Spacing > Save Fonts From This Game or Download Font.", 14, col("TextDisabled")));
+            long total = 0;
+            for (File f : fs) {
+                total += f.length();
+                LinearLayout r = new LinearLayout(this);
+                r.setOrientation(LinearLayout.HORIZONTAL);
+                r.setGravity(Gravity.CENTER_VERTICAL);
+                r.setPadding(0, dp(4), 0, dp(4));
+                LinearLayout names = vbox();
+                TextView n = text(f.getName().replaceAll("\\.(ttf|otf|TTF|OTF)$", ""), 18, col("Text"));
+                try { n.setTypeface(Typeface.createFromFile(f)); } catch (Exception e) { n.setText(n.getText() + "  (can't preview)"); }
+                n.setSingleLine(true);
+                n.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                names.addView(n);
+                names.addView(text(Math.max(1, f.length() / 1024) + " KB", 12, col("TextDisabled")));
+                r.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+                r.addView(dangerButton("Delete", v -> new M3Dialog()
+                        .message("Delete " + f.getName() + "?\n\n" + (rootOk ? "It's removed from the library and from every game's menu fonts folder."
+                                : "No root: only the library copy is removed. Games that already have it keep theirs (and the menu may share it back)."))
+                        .positive("Delete", (x, w) -> io.execute(() -> {
+                            if (rootOk) Root.sh("rm -f /data/media/0/Android/data/*/files/imgui_plugins/fonts/" + Root.q(f.getName()));
+                            boolean ok = f.delete();
+                            log((ok ? "deleted font " : "couldn't delete font ") + f.getName());
+                            ui.post(fill[0]);
+                        }))
+                        .negative("Cancel", null).show()));
+                list.addView(r);
+            }
+            dlg.title("Fonts (" + fs.size() + ", " + DeviceInfo.mb(total) + ")");
+        };
+        fill[0].run();
+        dlg.setOnDismissListener(x -> ui.post(this::rebuild));
+        dlg.show();
+        dlg.size(dp(900), dp(700));
+    }
+
+    void whatsNewDialog(String news) {
+        TextView t = text(news, 14, col("Text"));
+        t.setPadding(dp(20), dp(12), dp(20), dp(12));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(t);
+        M3Dialog dlg = new M3Dialog().title("What's new in your plugins").view(sv).positive("OK", null);
+        dlg.show();
+        dlg.size(dp(900), -2);
+    }
+
+    void renameSound(File f, Runnable after) {
+        String name = f.getName(), ext = name.substring(name.lastIndexOf('.'));
+        EditText e = field("new name", name.substring(0, name.lastIndexOf('.')), 120);
+        e.setSelectAllOnFocus(true);
+        new M3Dialog().title("Rename").view(e)
+                .positive("Rename", (d, w) -> {
+                    String n = e.getText().toString().replaceAll("[/\\\\:*?\"<>|]", "_").trim();
+                    if (n.isEmpty()) return;
+                    File to = new File(f.getParentFile(), n + ext);
+                    if (to.exists()) { log(to.getName() + " already exists"); return; }
+                    stopPreview();
+                    if (f.renameTo(to)) log("renamed " + name + " -> " + to.getName()); else log("couldn't rename " + name);
+                    after.run();
+                })
+                .negative("Cancel", null).show();
+    }
+
+    static int soundCount() {
+        File[] fs = Paths.SOUNDS.listFiles();
+        int n = 0;
+        if (fs != null) for (File f : fs) if (f.isFile() && Sounds.isAudio(f.getName())) n++;
+        return n;
+    }
+
+    void removeLib(File f) {
+        io.execute(() -> {
+            log(f.delete() ? "removed " + f.getName() + " (a running game keeps it until it restarts)" : "couldn't remove " + f);
+            core.syncLibWatcher();
+            ui.post(this::rebuild);
+        });
+    }
+
+    View libsBox(String pkg) {
+        LinearLayout d = vbox();
+        d.addView(section("Native libs (.so)"));
+        List<File> ls = Core.libs(pkg);
+        for (File f : ls) {
+            LinearLayout r = hbox();
+            TextView t = text(f.getName() + "   " + (f.length() / 1024) + " KB", 14, col("Text"));
+            r.addView(t, lpm(0, -2, 1, 3));
+            r.addView(dangerButton("Remove", v -> removeLib(f)), lpm(-2, -2, 0, 3));
+            d.addView(r);
+        }
+        LinearLayout r = hbox();
+        r.addView(withIcon(button("Add .so", ls.isEmpty(), v -> pickLib(), true), "upload"), lpm(0, -2, 1, 3));
+        d.addView(r);
+        TextView h = text("arm64 libs (ByNameModding etc.) loaded into the game every time it starts, also from the Quest Library. "
+                + "Log: " + Core.libsLog().getPath(), 12, col("TextDisabled"));
+        h.setPadding(0, dp(2), 0, 0);
+        d.addView(h);
+        return d;
+    }
+
+    void launchAndInject() {
+        if (sel != null && cfg.logcatOnLaunch && canReadLogs()) startLogcat(sel);
+        if (!rootOk) {
+            job("launch (no root)", g -> {
+                core.launch(g.ai.packageName, false);
+                log(g.patched ? "launching " + g.label + ", it's patched so the menu loads by itself after " + cfg.delay + "s"
+                        : "launched " + g.label + " without the menu: no root, so use Patch + install below to get the menu in it");
+            }, false);
+            return;
+        }
+        job("launch + inject", g -> {
+            File agent = core.prepare(g.ai, cfg, false);
+            if (cfg.authSpoof) { core.startSpoof(true); log("auth spoof armed (appsafety)"); }
+            core.startInjector(g.ai.packageName, agent, cfg.delay, cfg.v8);
+            Stats.inject(this, g.ai.packageName);
+            log("launching " + g.label + ", the menu loads " + cfg.delay + "s after it opens");
+            core.launch(g.ai.packageName, true);
+        });
+    }
+
+    void injectNow() {
+        job("inject now", g -> {
+            if (core.pidOf(g.ai.packageName).isEmpty()) throw new Exception(g.label + " isn't running, use Launch + inject");
+            File agent = core.prepare(g.ai, cfg, false);
+            if (cfg.authSpoof) { core.startSpoof(true); log("auth spoof armed (appsafety)"); }
+            core.startInjector(g.ai.packageName, agent, 0, cfg.v8);
+            Stats.inject(this, g.ai.packageName);
+            log("injecting now, switch back to the game");
+        });
+    }
+
+    /** no root: patch every apk of the game with Frida Gadget, then uninstall (first time) + install */
+    void patchAndInstall() {
+        if (sel == null || busy) return;
+        if (!noRoot.canInstall()) {
+            log("allow \"Install unknown apps\" for rmhloader, then press Patch + install again");
+            noRoot.openInstallPermission();
+            return;
+        }
+        Game target = sel;
+        Runnable go = () -> job("patch + install (no root)", g -> {
+            String pkg = g.ai.packageName;
+            boolean update = noRoot.signedByUs(pkg);
+            List<File> apks = noRoot.patch(core, g.ai, cfg);
+            log(update ? "installed copy is already ours: installing as an update (game data kept)" : "patched, now the store copy has to go");
+            ui.post(() -> noRoot.install(pkg, apks, !update));
+        }, true);
+        if (noRoot.signedByUs(target.ai.packageName)) { go.run(); return; }
+        new M3Dialog()
+                .title("Patch " + target.label + "?")
+                .message("The patched game has a different signature, so after patching the store copy is uninstalled first.\n\n" +
+                        "Android deletes the game's local data with it (offline progress, settings). Anything saved to your account online stays. " +
+                        "The OBB folder is moved aside and put back.\n\nA store update later replaces the patched game: just patch again.")
+                .positive("Patch", (dl, w) -> go.run())
+                .negative("Cancel", null)
+                .show();
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (noRoot != null) noRoot.onActivityResult(req);
+        if (req == REQ_PICK_LIB) onLibPicked(res, data);
+        if (req == REQ_PICK_SOUNDS) onSoundsPicked(res, data);
+    }
+
+    @Override protected void onDestroy() {
+        // the audioserver hook stays loaded on purpose (party chat keeps working with the app closed); Unload hook removes it
+        if (noRoot != null) noRoot.close();
+        logcat.stop();
+        if (updater != null) updater.close();
+        if (sfx != null) sfx.release();
+        super.onDestroy();
+    }
+
+    /** at most every 6 hours, on its own thread so a slow network never holds up the games scan */
+    void autoCheckUpdate() {
+        SharedPreferences sp = dev.rmhloader.Settings.prefs(this);
+        long now = System.currentTimeMillis();
+        if (Updater.repo(this).isEmpty() || now - sp.getLong("updateCheckedAt", 0) < 6 * 3600_000L) return;
+        sp.edit().putLong("updateCheckedAt", now).apply();
+        new Thread(() -> { Updater.Release r = updater.check(true); if (r != null) ui.post(() -> { update = r; if (tab == TAB_UPDATES) rebuild();
+            if (rootOk) autoInstall(r);
+            else snack((r.prerelease ? "Beta " : "Update ") + r.tag + " is out", "Update", this::installUpdate); }); }).start();
+    }
+
+    void checkUpdate() {
+        dev.rmhloader.Settings.prefs(this).edit().putLong("updateCheckedAt", System.currentTimeMillis()).apply();
+        log("checking github.com/" + Updater.repo(this) + " for updates");
+        new Thread(() -> { Updater.Release r = updater.check(false); ui.post(() -> { update = r; if (tab == TAB_UPDATES) rebuild(); }); }).start();
+    }
+
+    boolean resumed;
+    Runnable pendingAuto;
+
+    /**
+     * root: updates install by themselves (no Android prompt), 6 s after a snackbar that can stop it. Only while
+     * rmhloader is in front and idle: reopening it after the install would pull you out of a game
+     */
+    void autoInstall(Updater.Release r) {
+        if (!resumed || busy) { pendingAuto = () -> autoInstall(r); return; }
+        pendingAuto = null;
+        boolean[] stop = {false};
+        snack("Updating to " + r.tag + " in a few seconds (root, no prompt)", "Not now", () -> stop[0] = true);
+        ui.postDelayed(() -> { if (!stop[0] && resumed && !busy && update == r) installUpdate(); }, 6000);
+    }
+
+    void installUpdate() {
+        Updater.Release r = update;
+        if (r == null || busy) return;
+        setBusy(true);
+        bg.execute(() -> {
+            try { updater.update(r, rootOk); }
+            catch (Exception e) { log("update failed: " + e.getMessage()); }
+            finally { ui.post(() -> setBusy(false)); }
+        });
+    }
+
+    java.util.List<Updater.Release> releases;   // release notes list, null = not loaded
+    boolean releasesLoading;
+
+    void loadReleases() {
+        if (releasesLoading || Updater.repo(this).isEmpty()) return;
+        releasesLoading = true;
+        String repo = Updater.repo(this);
+        new Thread(() -> {
+            java.util.List<Updater.Release> l = updater.history(repo, 15);
+            ui.post(() -> { releasesLoading = false; releases = l == null ? new java.util.ArrayList<>() : l; if (tab == TAB_UPDATES) rebuild(); });
+        }).start();
+    }
+
+    View updatesTab() {
+        LinearLayout d = vbox();
+        long have = updater.installedVersion();
+        // status card: what you have, what's out, one big button
+        LinearLayout card = vbox();
+        card.setBackground(st.glass() ? glassFill(0, 14) : rr(update != null ? m3("primaryContainer") : m3("surfaceContainerHigh"), 28));
+        card.setPadding(dp(24), dp(20), dp(24), dp(20));
+        int ink = update != null && !st.glass() ? m3("onPrimaryContainer") : m3("onSurface");
+        card.addView(type(update != null ? "Update available: " + update.tag : "You're on v" + updater.installedName(), "headlineSmall", ink));
+        TextView sub = text(update != null ? "you have v" + updater.installedName() + (update.apkSize > 0 ? "  ·  " + (update.apkSize / 1048576) + " MB download" : "")
+                : "checks by itself every 6 hours", 13, update != null && !st.glass() ? m3("onPrimaryContainer") : m3("onSurfaceVariant"));
+        sub.setPadding(0, dp(2), 0, dp(14));
+        card.addView(sub);
+        LinearLayout r = hbox();
+        if (update != null) r.addView(withIcon(button("Update to " + update.tag, true, v -> installUpdate(), true), "download"), lpm(-2, -2, 0, 3));
+        r.addView(withIcon(button("Check now", update == null, v -> { checkUpdate(); releases = null; loadReleases(); }, false), "refresh"), lpm(-2, -2, 0, 3));
+        card.addView(r);
+        d.addView(card);
+
+        d.addView(section("Release notes"));
+        if (Updater.repo(this).isEmpty()) d.addView(text("set an update repo below to see release notes", 14, m3("onSurfaceVariant")));
+        else if (releases == null) { d.addView(text("loading releases from github.com/" + Updater.repo(this) + " …", 14, m3("onSurfaceVariant"))); loadReleases(); }
+        else if (releases.isEmpty()) d.addView(text("no releases found (or GitHub couldn't be reached, see App log)", 14, m3("onSurfaceVariant")));
+        else for (Updater.Release rel : releases) {
+            LinearLayout rc = vbox();
+            rc.setBackground(rr(m3("surfaceContainerHigh"), 22));
+            rc.setPadding(dp(20), dp(14), dp(20), dp(16));
+            LinearLayout top = hbox();
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            TextView tg = type(rel.tag, "titleLarge", m3("onSurface"));
+            top.addView(tg);
+            boolean isNew = rel.version > have && (!rel.prerelease || Updater.beta(this));
+            String badge = rel.version == have ? "INSTALLED" : isNew ? "NEW" : null;
+            if (badge != null) {
+                LinearLayout.LayoutParams bp = lp(-2, -2, 0);
+                bp.setMargins(dp(10), 0, 0, 0);
+                top.addView(badge(badge, isNew ? "primaryContainer" : "secondaryContainer", isNew ? "onPrimaryContainer" : "onSecondaryContainer"), bp);
+            }
+            if (rel.prerelease) {
+                LinearLayout.LayoutParams bp = lp(-2, -2, 0);
+                bp.setMargins(dp(6), 0, 0, 0);
+                top.addView(badge("BETA", "tertiaryContainer", "onTertiaryContainer"), bp);
+            }
+            top.addView(new View(this), lp(0, 1, 1));
+            if (rel.published > 0) top.addView(text(new java.text.SimpleDateFormat("MMM d, yyyy", Locale.US).format(new java.util.Date(rel.published)), 13, m3("onSurfaceVariant")));
+            rc.addView(top);
+            TextView notes = text(rel.notes.isEmpty() ? "no notes" : notesText(rel.notes), 14, m3("onSurfaceVariant"));
+            notes.setTextIsSelectable(true);
+            notes.setLineSpacing(dp(2), 1f);
+            notes.setPadding(0, dp(8), 0, 0);
+            rc.addView(notes);
+            LinearLayout.LayoutParams cp = lp(-1, -2, 0);
+            cp.setMargins(0, dp(8), 0, 0);
+            d.addView(rc, cp);
+        }
+
+        d.addView(section("Settings"));
+        EditText repo = field("owner/repo on GitHub", Updater.repo(this), 100);
+        repo.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) { Updater.setRepo(MainActivity.this, s.toString()); releases = null; }
+        });
+        d.addView(row("Update repo", repo));
+        d.addView(row("Beta updates", checkbox(Updater.beta(this),
+                "also get pre-release builds (voice / mic tests). Turning it off keeps the beta you have until a newer stable release is out",
+                on -> { Updater.setBeta(this, on); update = null; checkUpdate(); rebuild(); })));
+        return d;
+    }
+
+    /** GitHub markdown, readable as plain text: headings bold-ish, "- " bullets as dots, **bold** / `code` marks dropped */
+    static CharSequence notesText(String md) {
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+        for (String line : md.replace("\r", "").split("\n")) {
+            String l = line.replaceAll("\\*\\*|`", "");
+            int start = sb.length();
+            if (l.startsWith("#")) {
+                l = l.replaceFirst("^#+\\s*", "");
+                sb.append(l);
+                sb.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, sb.length(), 0);
+            } else if (l.matches("^\\s*[-*] .*")) sb.append("  \u2022 ").append(l.replaceFirst("^\\s*[-*] ", ""));
+            else sb.append(l);
+            sb.append('\n');
+        }
+        while (sb.length() > 0 && sb.charAt(sb.length() - 1) == '\n') sb.delete(sb.length() - 1, sb.length());
+        return sb;
+    }
+
+    void setBusy(boolean b) {
+        busy = b;
+        if (!b) progressValue = Float.NaN;
+        for (View x : actions) { x.setEnabled(!b); x.setAlpha(b ? 0.38f : 1f); }
+        showProgress();
+    }
+
+    // ================================================================ log
+    void log(String s) {
+        android.util.Log.i("rmhloader", s);
+        lastLine = s;
+        String line = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()) + "  " + s;
+        synchronized (appLog) {
+            appLog.append(line).append('\n');
+            if (appLog.length() > 40000) appLog.delete(0, appLog.length() - 30000);
+        }
+        ui.post(this::refreshLogs);
+    }
+
+    String logText(int maxGameLog) {
+        StringBuilder sb = new StringBuilder();
+        synchronized (appLog) { sb.append(appLog); }
+        if (sel != null) {
+            File f = Paths.log(sel.ai.packageName);
+            if (f.isFile()) sb.append("\n── injector / menu log ──\n").append(Files.tail(f, maxGameLog));
+        }
+        return sb.toString();
+    }
+
+    String logSig = "";
+
+    /** only reads the log file when a log is on screen and the app log or the file changed */
+    void refreshLogs() {
+        if (logView == null && miniLog == null) return;
+        File f = sel != null ? Paths.log(sel.ai.packageName) : null;
+        int len;
+        synchronized (appLog) { len = appLog.length(); }
+        String sig = len + "|" + (f != null ? f.lastModified() + ":" + f.length() : "") + "|" + (logView != null) + (sel != null ? sel.ai.packageName : "");
+        if (sig.equals(logSig)) return;
+        logSig = sig;
+        if (logView != null) {
+            String t = logText(16000);
+            boolean atEnd = tabScroll != null && tabScroll.getScrollY() + tabScroll.getHeight() >= logView.getHeight() - 60;
+            logView.setText(t);
+            if (atEnd) tabScroll.post(() -> tabScroll.fullScroll(View.FOCUS_DOWN));
+        }
+        if (miniLog != null) {
+            String[] lines = logText(4000).split("\n");
+            StringBuilder sb = new StringBuilder();
+            for (int i = Math.max(0, lines.length - 9); i < lines.length; i++) sb.append(lines[i]).append(i < lines.length - 1 ? "\n" : "");
+            miniLog.setText(sb);
+        }
+    }
+
+    void setStatus(String s) { status = s; ui.post(this::updateStatusLine); }
+
+    void updateStatusLine() {
+        if (statusView == null) return;
+        String extra = tab == 3 && lookScope == 1 && sel != null ? "  ·  " + gameCfgState : "";
+        statusView.setText(status + extra);
+    }
+
+    // ================================================================ widgets in the menu's style
+    int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density * (st == null ? 1f : st.uiScale())); }
+
+    float rounding() { return 12f; }      // M3 medium shape
+
+    GradientDrawable rr(int color, float radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(radiusDp * (st == null ? 1f : st.corners())));
+        return d;
+    }
+
+    GradientDrawable rrKey(String key) { return rr(col(key), 12); }
+
+    /** Liquid Glass control fill: frosted white (or a lit gradient of `color` for primary), hairline edge, pill shape */
+    GradientDrawable glassFill(int color, float radiusDp) {
+        boolean lightUi = M3.luminance(m3("surface")) > 0.4;
+        // lit from above: brighter top, so controls read as raised glass instead of flat frost
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, color != 0 ? new int[]{M3.mix(color, 0xFFFFFFFF, 0.28), color}
+                : lightUi ? new int[]{0x30FFFFFF, 0x10000000} : new int[]{0x30FFFFFF, 0x12FFFFFF});
+        d.setCornerRadius(dp(radiusDp * 2));
+        d.setStroke(Math.max(1, dp(1)), color == 0 ? 0x22FFFFFF : 0x44FFFFFF);
+        return d;
+    }
+
+    /** a big surface: tonal M3 card, or a Liquid Glass panel that blurs the animated background under it */
+    void pane(View v, float radiusDp) {
+        float r = dp(radiusDp * st.corners());
+        if (st.glass()) {
+            v.setBackground(new Glass.Pane(Glass.radii(r), m3("surfaceContainerHigh", 0.15f + 0.75f * st.glassTint()), getResources().getDisplayMetrics().density));
+            Glass.register(v);
+        } else {
+            GradientDrawable d = new GradientDrawable();
+            d.setColor(m3("surfaceContainer", st.bg().equals("off") ? 1f : 0.9f));
+            d.setCornerRadius(r);
+            v.setBackground(d);
+        }
+        v.setClipToOutline(false);
+    }
+
+    /** spring tension for overshoot interpolators, from the Bounce slider */
+    float springT() { return 0.4f + 2.6f * st.bounce(); }
+
+    android.view.animation.Interpolator spring() { return st.bounce() < 0.02f ? new android.view.animation.DecelerateInterpolator(2f) : new android.view.animation.OvershootInterpolator(springT()); }
+
+    /**
+     * Rows that sit next to each other become one M3 list group: 2dp gaps, big outer corners on the first + last,
+     * small inner ones (glass: frosted rows with hairlines). Runs once over a freshly built tab.
+     */
+    void groupRows(View v) {
+        if (!(v instanceof ViewGroup) || v instanceof AdaptiveRow && "row".equals(v.getTag())) return;
+        ViewGroup g = (ViewGroup) v;
+        int n = g.getChildCount();
+        for (int i = 0; i < n; i++) {
+            View c = g.getChildAt(i);
+            if (!"row".equals(c.getTag())) { groupRows(c); continue; }
+            boolean first = i == 0 || !"row".equals(g.getChildAt(i - 1).getTag()), last = i == n - 1 || !"row".equals(g.getChildAt(i + 1).getTag());
+            float big = dp(22 * st.corners()), small = dp(5 * Math.min(1f, st.corners()));
+            float t = first ? big : small, b = last ? big : small;
+            GradientDrawable d = new GradientDrawable();
+            d.setCornerRadii(new float[]{t, t, t, t, b, b, b, b});
+            if (st.glass()) { d.setColor(M3.luminance(m3("surface")) > 0.4 ? 0x0F000000 : 0x10FFFFFF); if (first) d.setStroke(Math.max(1, dp(1) / 2), 0x18FFFFFF); }
+            else d.setColor(m3("surfaceContainerHigh"));
+            c.setBackground(ripple(d, m3("onSurface")));
+            ViewGroup.LayoutParams lp0 = c.getLayoutParams();
+            if (lp0 instanceof ViewGroup.MarginLayoutParams) ((ViewGroup.MarginLayoutParams) lp0).topMargin = first ? dp(6) : dp(2);
+        }
+    }
+
+    /** pressed / hover feedback like M3 state layers */
+    Drawable ripple(Drawable content, int onColor) {
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(0xFFFFFFFF);
+        if (content instanceof GradientDrawable) mask.setCornerRadii(null);
+        if (content instanceof GradientDrawable) { try { mask.setCornerRadius(((GradientDrawable) content).getCornerRadius()); } catch (Throwable ignored) {} }
+        return new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf((onColor & 0x00FFFFFF) | 0x24000000), content, mask);
+    }
+
+    Typeface medium() { return st.typeface(true); }
+
+    /** a Material icon from res/drawable/ic_<name>.xml, tinted */
+    Drawable icon(String name, int color, int sizeDp) {
+        int id = getResources().getIdentifier("ic_" + name, "drawable", getPackageName());
+        if (id == 0) return null;
+        Drawable d = getResources().getDrawable(id, getTheme()).mutate();
+        d.setTint(color);
+        d.setBounds(0, 0, dp(sizeDp), dp(sizeDp));
+        return d;
+    }
+
+    ImageView iconView(String name, int color, int sizeDp) {
+        ImageView v = new ImageView(this);
+        v.setImageDrawable(icon(name, color, sizeDp));
+        v.setScaleType(ImageView.ScaleType.CENTER);
+        return v;
+    }
+
+    /** M3 button with a leading 18dp icon in the button's text color */
+    <T extends TextView> T withIcon(T b, String name) {
+        Drawable d = icon(name, b.getCurrentTextColor(), 18);
+        b.setCompoundDrawablesRelative(d, null, null, null);
+        b.setCompoundDrawablePadding(dp(8));
+        b.setPadding(dp(16), b.getPaddingTop(), dp(20), b.getPaddingBottom());
+        // keep icon + label together in the middle of wide (weighted / stacked) buttons, like M3
+        b.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> {
+            int content = dp(18) + dp(8) + (int) Math.ceil(b.getPaint().measureText(b.getText().toString()));
+            int pad = Math.max(dp(16), (r - l - content) / 2);
+            if (b.getPaddingLeft() != pad) b.post(() -> b.setPadding(pad, b.getPaddingTop(), Math.max(dp(8), r - l - content - pad), b.getPaddingBottom()));
+        });
+        return b;
+    }
+
+    TextView text(CharSequence s, float sp, int color) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(sp * st.uiScale());
+        t.setTextColor(color);
+        t.setTypeface(st.typeface(false));
+        t.setLineSpacing(0, 1.12f);
+        return t;
+    }
+
+    LinearLayout.LayoutParams lp(int w, int h, float weight) { return new LinearLayout.LayoutParams(w, h, weight); }
+
+    LinearLayout.LayoutParams lpGap(int w, int h, float weight, int l, int t, int r, int b) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h, weight);
+        p.setMargins(l, t, r, b);
+        return p;
+    }
+
+    LinearLayout.LayoutParams lpm(int w, int h, float weight, int mdp) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h, weight);
+        p.setMargins(dp(mdp), dp(mdp), dp(mdp), dp(mdp));
+        return p;
+    }
+
+    /** a horizontal row of buttons that stacks them (full width) when they don't fit side by side */
+    LinearLayout hbox() { return new AdaptiveRow(0); }
+
+    /**
+     * Horizontal LinearLayout that turns vertical when it gets narrow: minWidthPx > 0 = below that width,
+     * 0 = when its children's natural widths don't fit (only if they are all buttons; other rows never switch).
+     * Vertical mode gives every child the full width; switching back restores their layout params.
+     */
+    final class AdaptiveRow extends LinearLayout {
+        final int minWidthPx;
+        final Map<View, LinearLayout.LayoutParams> orig = new java.util.HashMap<>();
+        boolean vertical;
+        AdaptiveRow(int minWidthPx) { super(MainActivity.this); this.minWidthPx = minWidthPx; setOrientation(HORIZONTAL); setGravity(Gravity.CENTER_VERTICAL); }
+
+        @Override protected void onMeasure(int ws, int hs) {
+            int w = MeasureSpec.getSize(ws) - getPaddingLeft() - getPaddingRight();
+            boolean want = false;
+            if (MeasureSpec.getMode(ws) != MeasureSpec.UNSPECIFIED && getChildCount() > 1) {
+                if (minWidthPx > 0) want = w < minWidthPx;
+                else {
+                    int sum = 0;
+                    boolean allButtons = true;
+                    for (int i = 0; i < getChildCount(); i++) {
+                        View c = getChildAt(i);
+                        if (c.getVisibility() == GONE) continue;
+                        if (!"btn".equals(c.getTag())) { allButtons = false; break; }
+                        c.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                        LinearLayout.LayoutParams lp = orig.containsKey(c) ? orig.get(c) : (LinearLayout.LayoutParams) c.getLayoutParams();
+                        sum += c.getMeasuredWidth() + (lp == null ? 0 : lp.leftMargin + lp.rightMargin);
+                    }
+                    want = allButtons && sum > w;
+                }
+            }
+            if (want != vertical) apply(want);
+            super.onMeasure(ws, hs);
+        }
+
+        void apply(boolean v) {
+            vertical = v;
+            setOrientation(v ? VERTICAL : HORIZONTAL);
+            for (int i = 0; i < getChildCount(); i++) {
+                View c = getChildAt(i);
+                if (v) {
+                    LinearLayout.LayoutParams o = (LinearLayout.LayoutParams) c.getLayoutParams();
+                    if (o == null) o = new LinearLayout.LayoutParams(-2, -2);
+                    orig.put(c, o);
+                    LinearLayout.LayoutParams n = new LinearLayout.LayoutParams(-1, -2, 0);
+                    n.setMargins(o.leftMargin, Math.max(o.topMargin, dp(2)), o.rightMargin, Math.max(o.bottomMargin, dp(2)));
+                    c.setLayoutParams(n);
+                } else if (orig.containsKey(c)) c.setLayoutParams(orig.get(c));
+            }
+            if (!v) orig.clear();
+        }
+    }
+    LinearLayout vbox() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
+
+    /** M3 button: primary = filled (primary / onPrimary), otherwise tonal (secondaryContainer / onSecondaryContainer). pill shaped */
+    TextView button(String label, boolean primary, View.OnClickListener l, boolean action) {
+        int bg = primary ? m3("primary") : m3("secondaryContainer"), fg = primary ? m3("onPrimary") : m3("onSecondaryContainer");
+        if (st.glass() && !primary) fg = m3("onSurface");
+        TextView b = type(label, "labelLarge", fg);
+        b.setGravity(Gravity.CENTER);
+        b.setMinHeight(dp(44));
+        b.setPadding(dp(20), dp(10), dp(20), dp(10));
+        b.setBackground(ripple(st.glass() ? glassFill(primary ? bg : 0, 22) : rr(bg, 22), fg));
+        b.setOnClickListener(v -> { if (l != null) l.onClick(v); if (!sfx.playedWithin(80)) sfx.play("click"); });   // a handler's own sound wins
+        pressMotion(b);
+        b.setClickable(true);
+        b.setFocusable(true);
+        b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        b.setTag("btn");
+        if (action) { actions.add(b); if (busy) { b.setEnabled(false); b.setAlpha(0.38f); } }
+        return b;
+    }
+
+    /** destructive action: filled error */
+    TextView dangerButton(String label, View.OnClickListener l) {
+        TextView b = button(label, false, l, true);
+        b.setBackground(ripple(st.glass() ? glassFill(0, 22) : rr(m3("errorContainer"), 22), m3("onErrorContainer")));
+        b.setTextColor(st.glass() ? m3("error") : m3("onErrorContainer"));
+        pressMotion(b);
+        b.setOnClickListener(v -> { sfx.play("delete"); if (l != null) l.onClick(v); });
+        return b;
+    }
+
+    /** M3 outlined button */
+    TextView outlinedButton(String label, View.OnClickListener l, boolean action) {
+        TextView b = button(label, false, l, action);
+        GradientDrawable g = st.glass() ? glassFill(0, 22) : rr(0, 22);
+        if (!st.glass()) g.setStroke(dp(1), m3("outline"));
+        b.setBackground(ripple(g, m3("primary")));
+        pressMotion(b);
+        b.setTextColor(m3("primary"));
+        return b;
+    }
+
+    /** M3 section header: title-small in primary */
+    View section(String title) {
+        TextView t = type(title, "titleSmall", m3("primary"));
+        t.setPadding(dp(4), dp(20), 0, dp(6));
+        return t;
+    }
+
+    /** M3 list item: label on the left, control on the right, surfaceContainer card */
+    LinearLayout row(String label, View control) {
+        LinearLayout r = new AdaptiveRow(dp(520));
+        r.setBackground(rr(m3("surfaceContainerHigh"), 12));
+        r.setPadding(dp(20), Math.round(dp(6) * st.density()), dp(14), Math.round(dp(6) * st.density()));
+        r.setMinimumHeight(Math.round(dp(60) * st.density()));
+        r.setTag("row");
+        TextView l = type(label, "bodyLarge", m3("onSurface"));
+        r.addView(l, lp(0, -2, 0.40f));
+        r.addView(control, lp(0, -2, 0.60f));
+        LinearLayout.LayoutParams p = lp(-1, -2, 0);
+        p.setMargins(0, dp(3), 0, 0);
+        r.setLayoutParams(p);
+        return r;
+    }
+
+    /** M3 switch like the menu's m3Switch (or a glass one), description after it; the whole row toggles it */
+    View checkbox(boolean on, String desc, java.util.function.Consumer<Boolean> set) {
+        LinearLayout box = hbox();
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        Widgets.Switch sw = new Widgets.Switch(this, S, on, st.glass(), st.swIcons(), st.motion() ? st.bounce() : 0, st.motion() ? st.motionSpeed() : 4);
+        box.addView(sw, new LinearLayout.LayoutParams(dp(st.glass() ? 58 : 52), dp(st.glass() ? 30 : 32)));
+        if (desc != null) {
+            TextView d = text(desc, 13, m3("onSurfaceVariant"));
+            d.setPadding(dp(14), 0, 0, 0);
+            box.addView(d, lp(0, -2, 1));
+        }
+        box.setBackground(ripple(rr(0, 16), m3("onSurface")));
+        box.setOnClickListener(x -> { sw.set(!sw.on); sfx.play(sw.on ? "on" : "off"); set.accept(sw.on); });
+        return box;
+    }
+
+    /** slider: FrameBg track, SliderFill, SliderGrab thumb, value on the right */
+    View slider(double value, double min, double max, int decimals, java.util.function.Consumer<Double> set) { return slider(value, min, max, decimals, set, null); }
+
+    View slider(double value, double min, double max, int decimals, java.util.function.Consumer<Double> set, Runnable onRelease) {
+        LinearLayout box = hbox();
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        double q = Math.pow(10, decimals);
+        int steps = Math.max(1, (int) Math.round((max - min) * q));
+        Widgets.Slider sb = new Widgets.Slider(this, S, (float) ((value - min) / (max - min)), st.glass(), st.motion() ? st.bounce() : 0, st.motion() ? st.motionSpeed() : 4);
+        TextView val = text(fmt(value, decimals), 14, m3("onSurfaceVariant"));
+        val.setGravity(Gravity.END);
+        box.addView(sb, lp(0, dp(44), 1));
+        box.addView(val, lp(dp(60), -2, 0));
+        final double[] lastV = {value};
+        sb.onChange = f -> {
+            int step = (int) Math.round(f * steps);
+            double v = Math.round((min + (max - min) * step / steps) * q) / q;
+            if (v == lastV[0]) return;
+            lastV[0] = v;
+            val.setText(fmt(v, decimals));
+            sfx.tick((double) step / steps);
+            set.accept(v);
+        };
+        sb.onRelease = () -> { sb.setValue((float) ((lastV[0] - min) / (max - min))); sfx.play("click"); if (onRelease != null) ui.post(onRelease); };
+        return box;
+    }
+
+    static String fmt(double v, int decimals) { return decimals == 0 ? String.valueOf(Math.round(v)) : String.format(Locale.US, "%." + decimals + "f", v); }
+
+    /** combo: FrameBg box with the value, opens a PopupBg list */
+    View combo(String[] labels, int index, java.util.function.Consumer<Integer> set) {
+        TextView t = text((index >= 0 && index < labels.length ? labels[index] : "?") + "   ▾", 15, m3("onSurface"));
+        t.setBackground(ripple(rr(m3("surfaceContainerHighest"), 12), m3("onSurface")));
+        t.setPadding(dp(16), dp(10), dp(14), dp(10));
+        t.setOnClickListener(anchor -> {
+            sfx.play("open");
+            final boolean[] chosen = {false};
+            LinearLayout list = vbox();
+            list.setPadding(dp(4), dp(4), dp(4), dp(4));
+            ScrollView sv = new ScrollView(this);
+            sv.addView(list);
+            sv.setBackground(rr(m3("surfaceContainer"), 12));
+            PopupWindow pw = new PopupWindow(new CursorFrame(sv), Math.max(anchor.getWidth(), dp(220)), Math.min(dp(44) * labels.length + dp(12), dp(420)), true);
+            pw.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            pw.setElevation(dp(8));
+            for (int i = 0; i < labels.length; i++) {
+                final int k = i;
+                TextView o = text(labels[i], 15, i == index ? m3("onSecondaryContainer") : m3("onSurface"));
+                o.setPadding(dp(16), dp(12), dp(16), dp(12));
+                o.setBackground(ripple(rr(i == index ? m3("secondaryContainer") : 0, 8), m3("onSurface")));
+                o.setOnClickListener(x -> { chosen[0] = true; sfx.play("select"); pw.dismiss(); set.accept(k); });
+                list.addView(o, lp(-1, -2, 0));
+            }
+            if (st.motion()) pw.setAnimationStyle(android.R.style.Animation_Dialog);
+            pw.setOnDismissListener(() -> { if (!chosen[0]) sfx.play("close"); });
+            pw.showAsDropDown(anchor);
+        });
+        return t;
+    }
+
+    // ================================================================ build
+    void rebuild() {
+        if (tabScroll != null) scrollY[tab] = tabScroll.getScrollY();
+        C = colorsNow();
+        actions.clear();
+        logView = null; miniLog = null; gameList = null; detailHeader = null;
+        logSig = "";
+
+        Glass.clear();
+        applyHostStyle();
+        String nav = st.nav();
+        boolean side = nav.equals("left") || nav.equals("right");
+        LinearLayout root = side ? hbox() : vbox();
+        root.setGravity(Gravity.TOP);
+        root.setBackgroundColor(st.bg().equals("off") ? m3("surface") : 0);
+        int gap = Math.round(dp(12) * st.density());
+        root.setPadding(gap, gap, gap, gap);
+        if (nav.equals("left")) root.addView(navRail(), lpGap(dp(st.navLabels() ? 92 : 76), -1, 0, 0, 0, gap, 0));
+        if (nav.equals("top")) root.addView(navBar(), lpGap(-1, -2, 0, 0, 0, 0, gap));
+
+        LinearLayout content = vbox();
+        content.addView(titleBar());
+        topProgress = new LinearProgress();
+        content.addView(topProgress, lp(-1, dp(4), 0));
+        showProgress();
+        tabScroll = new ScrollView(this);
+        tabScroll.setFillViewport(true);
+        tabScroll.setVerticalScrollBarEnabled(true);
+        View body = tab == 0 ? gamesTab() : tab == 1 ? pluginsTab() : tab == 2 ? storeTab() : tab == 3 ? lookTab() : tab == 4 ? logTab() : tab == 5 ? infoTab() : tab == 6 ? logcatTab() : tab == 7 ? micTab() : tab == TAB_TOOLS ? toolsTab() : tab == TAB_UPDATES ? updatesTab() : customizeTab();
+        groupRows(body);
+        tabScroll.addView(body);
+        tabScroll.setClipToPadding(false);
+        tabScroll.setVerticalScrollBarEnabled(false);
+        if (tab == 0) {
+            // the Games tab draws its own two panes (list + detail), straight on the background
+            tabScroll.setPadding(0, 0, 0, dp(8));
+            content.addView(tabScroll, lp(-1, 0, 1));
+        } else {
+            FrameLayout paneBox = new FrameLayout(this);
+            pane(paneBox, 28);
+            paneBox.setClipToOutline(true);
+            tabScroll.setPadding(dp(20), dp(16), dp(20), dp(20));
+            paneBox.addView(tabScroll, new FrameLayout.LayoutParams(-1, -1));
+            content.addView(paneBox, lp(-1, 0, 1));
+        }
+        root.addView(content, side ? lp(0, -1, 1) : lp(-1, 0, 1));
+        if (nav.equals("right")) root.addView(navRail(), lpGap(dp(st.navLabels() ? 92 : 76), -1, 0, gap, 0, 0, 0));
+        if (nav.equals("bottom")) root.addView(navBar(), lpGap(-1, -2, 0, 0, gap, 0, 0));
+        slot.removeAllViews();
+        slot.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        final int y = scrollY[tab];
+        tabScroll.post(() -> tabScroll.scrollTo(0, y));
+        if (animateNext) { animateNext = false; enterMotion(body); }
+        refreshLogs();
+        updateStatusLine();
+    }
+
+    Bitmap logo;
+
+    /** M3 top app bar: title, status as supporting text, Refresh */
+    View titleBar() {
+        LinearLayout t = hbox();
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        t.setPadding(dp(8), dp(4), dp(4), dp(12));
+        LinearLayout tt = vbox();
+        TextView name = type(GROUPS[group(tab)], "headlineLarge", m3("onSurface"));
+        tt.addView(name);
+        statusView = type(status, "bodyMedium", m3("onSurfaceVariant"));
+        statusView.setSingleLine(true);
+        statusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tt.addView(statusView);
+        t.addView(tt, lp(0, -2, 1));
+        int[] pages = GROUP_PAGES[group(tab)];
+        if (pages.length > 1) {
+            String[] names = new String[pages.length];
+            int cur = 0;
+            for (int i = 0; i < pages.length; i++) { names[i] = TABS[pages[i]]; if (pages[i] == tab) cur = i; }
+            LinearLayout.LayoutParams sp = lp(-2, -2, 0);
+            sp.setMargins(0, 0, dp(12), 0);
+            t.addView(seg(names, cur, i -> goTab(pages[i])), sp);
+        }
+        loadingView = new Widgets.Loading(this, m3("onPrimaryContainer"), m3("primaryContainer"));
+        t.addView(loadingView, lpGap(dp(44), dp(44), 0, 0, 0, dp(12), 0));
+        // Refresh also picks up a new PC sync (logo, patterns, plugins) without restarting the app
+        t.addView(withIcon(outlinedButton("Refresh", v -> {
+            sfx.play("refresh");
+            logo = null; look.bitmaps.clear();
+            io.execute(this::scanGames);
+            if (tab == 2) loadStore();
+        }, false), "refresh"));
+        return t;
+    }
+
+    /** M3 segmented button: a row of connected pills, the picked one filled with a check */
+    View seg(String[] labels, int cur, java.util.function.IntConsumer pick) {
+        LinearLayout row = hbox();
+        float big = dp(20), small = dp(4);
+        for (int i = 0; i < labels.length; i++) {
+            final int k = i;
+            boolean on = i == cur, first = i == 0, last = i == labels.length - 1;
+            TextView b = text(labels[i], 14, on ? (st.glass() ? m3("onPrimary") : m3("onSecondaryContainer")) : m3("onSurface"));
+            b.setTypeface(medium());
+            b.setGravity(Gravity.CENTER);
+            b.setSingleLine(true);
+            b.setPadding(dp(16), dp(9), dp(16), dp(9));
+            if (on) { b.setCompoundDrawablesRelative(icon("check", b.getCurrentTextColor(), 18), null, null, null); b.setCompoundDrawablePadding(dp(6)); }
+            GradientDrawable d = new GradientDrawable();
+            float l = first || on ? big : small, r = last || on ? big : small;
+            d.setCornerRadii(new float[]{l, l, r, r, r, r, l, l});
+            if (st.glass()) { d.setColor(on ? m3("primary") : (M3.luminance(m3("surface")) > 0.4 ? 0x14000000 : 0x1CFFFFFF)); }
+            else { d.setColor(on ? m3("secondaryContainer") : 0); d.setStroke(Math.max(1, dp(1)), m3("outlineVariant")); }
+            b.setBackground(ripple(d, m3("onSurface")));
+            b.setOnClickListener(v -> { if (k != cur) pick.accept(k); });
+            pressMotion(b);
+            LinearLayout.LayoutParams p = lp(-2, -2, 0);
+            p.setMargins(first ? 0 : dp(2), 0, 0, 0);
+            row.addView(b, p);
+        }
+        return row;
+    }
+
+    /** M3 navigation rail: icon in a pill indicator, label under it */
+    View navRail() {
+        LinearLayout rail = vbox();
+        rail.setGravity(Gravity.CENTER_HORIZONTAL);
+        boolean labels = st.navLabels();
+        rail.setPadding(0, dp(6), 0, dp(14));
+        rail.addView(logoMark(52), new LinearLayout.LayoutParams(dp(52), dp(52)));
+        View sp = new View(this);
+        rail.addView(sp, lp(1, dp(14), 0));
+        rail.addView(launchFab(), new LinearLayout.LayoutParams(dp(56), dp(56)));
+        View sp2 = new View(this);
+        rail.addView(sp2, lp(1, dp(14), 0));
+        for (int i = 0; i < GROUPS.length; i++) {
+            final int k = groupLast[i];
+            boolean on = i == group(tab);
+            LinearLayout item = vbox();
+            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            item.setPadding(0, dp(6), 0, dp(labels ? 10 : 6));
+            FrameLayout pill = new FrameLayout(this);
+            pill.setBackground(ripple(st.glass() ? (on ? glassFill(0, 16) : rr(0, 16)) : rr(on ? m3("secondaryContainer") : 0, 16), m3("onSurface")));
+            ImageView ic = iconView(GROUP_ICONS[i], on ? (st.glass() ? m3("primary") : m3("onSecondaryContainer")) : m3("onSurfaceVariant"), 24);
+            if (on && navAnim && st.motion()) { ic.setScaleX(0.6f); ic.setScaleY(0.6f); ic.animate().scaleX(1.12f).scaleY(1.12f).setDuration(mt(420)).setInterpolator(spring()).start(); }
+            pill.addView(ic, new FrameLayout.LayoutParams(-1, -1));
+            if (i == 1 && storeWaiting > 0) {
+                TextView b = text(String.valueOf(storeWaiting), 10, m3("onError"));
+                b.setGravity(Gravity.CENTER);
+                b.setTypeface(medium());
+                b.setBackground(rr(m3("error"), 8));
+                FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.TOP | Gravity.END);
+                bp.setMargins(0, dp(1), dp(8), 0);
+                pill.addView(b, bp);
+            }
+            item.addView(pill, new LinearLayout.LayoutParams(dp(56), dp(32)));
+            if (on && navAnim && st.motion()) { pill.setScaleX(0.35f); pill.animate().scaleX(1f).setDuration(mt(420)).setInterpolator(spring()).start(); }
+            if (labels) {
+                TextView lb = text(GROUPS[i], 12, on ? m3("onSurface") : m3("onSurfaceVariant"));
+                lb.setGravity(Gravity.CENTER);
+                if (on) lb.setTypeface(medium());
+                lb.setPadding(0, dp(4), 0, 0);
+                item.addView(lb, lp(-1, -2, 0));
+            }
+            item.setOnClickListener(x -> goTab(k));
+            pill.setOnClickListener(x -> goTab(k));
+            pill.setTooltipText(GROUPS[i]);
+            rail.addView(item, lp(-1, -2, 0));
+        }
+        navAnim = false;
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setFillViewport(true);
+        sv.addView(rail);
+        return sv;
+    }
+
+    /** horizontal tab bar (Navigation: top / bottom): icon + label pills in a scrolling row */
+    View navBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(10), dp(6), dp(10), dp(6));
+        LinearLayout.LayoutParams lpLogo = new LinearLayout.LayoutParams(dp(40), dp(40));
+        lpLogo.setMargins(dp(4), 0, dp(12), 0);
+        bar.addView(logoMark(40), lpLogo);
+        boolean labels = st.navLabels();
+        for (int i = 0; i < GROUPS.length; i++) {
+            final int k = groupLast[i];
+            boolean on = i == group(tab);
+            TextView b = text(labels ? GROUPS[i] : "", 14, on ? m3("onSecondaryContainer") : m3("onSurfaceVariant"));
+            if (on) b.setTypeface(medium());
+            b.setGravity(Gravity.CENTER);
+            b.setSingleLine(true);
+            b.setCompoundDrawablesRelative(icon(GROUP_ICONS[i], on ? m3("onSecondaryContainer") : m3("onSurfaceVariant"), 20), null, null, null);
+            b.setCompoundDrawablePadding(labels ? dp(8) : 0);
+            b.setPadding(dp(labels ? 14 : 12), dp(8), dp(labels ? 16 : 12), dp(8));
+            b.setBackground(ripple(st.glass() ? (on ? glassFill(0, 18) : rr(0, 18)) : rr(on ? m3("secondaryContainer") : 0, 18), m3("onSurface")));
+            b.setOnClickListener(x -> goTab(k));
+            b.setTooltipText(GROUPS[i]);
+            pressMotion(b);
+            if (on && navAnim && st.motion()) { b.setScaleX(0.6f); b.animate().scaleX(1f).setDuration(mt(420)).setInterpolator(spring()).start(); }
+            LinearLayout.LayoutParams p = lp(-2, -2, 0);
+            p.setMargins(dp(2), 0, dp(2), 0);
+            bar.addView(b, p);
+            if (on) { final View fv = b; bar.post(() -> { View sv = (View) bar.getParent(); if (sv instanceof android.widget.HorizontalScrollView) ((android.widget.HorizontalScrollView) sv).smoothScrollTo(Math.max(0, fv.getLeft() - dp(80)), 0); }); }
+        }
+        navAnim = false;
+        android.widget.HorizontalScrollView sv = new android.widget.HorizontalScrollView(this);
+        sv.setHorizontalScrollBarEnabled(false);
+        sv.addView(bar);
+        FrameLayout box = new FrameLayout(this);
+        pane(box, 28);
+        box.addView(sv, new FrameLayout.LayoutParams(-1, -2));
+        return box;
+    }
+
+    Widgets.Logo logoMark(int sizeDp) {
+        Widgets.Logo l = new Widgets.Logo(this, m3("primaryContainer"), m3("onPrimaryContainer"), st.motion() && st.bgAnimate());
+        l.speed = st.motionSpeed();
+        l.setTooltipText("rmhloader");
+        return l;
+    }
+
+    /** M3 FAB on the rail: Launch + inject the selected game (corners morph round under the pointer) */
+    View launchFab() {
+        FrameLayout f = new FrameLayout(this);
+        boolean ok = sel != null;
+        GradientDrawable d = st.glass() ? glassFill(ok ? m3("primary") : 0, 8) : rr(ok ? m3("primaryContainer") : m3("surfaceContainerHigh"), 16);
+        int ink = st.glass() ? (ok ? m3("onPrimary") : m3("onSurface")) : ok ? m3("onPrimaryContainer") : m3("onSurfaceVariant");
+        f.setBackground(ripple(d, ink));
+        f.addView(iconView("play", ink, 26), new FrameLayout.LayoutParams(-1, -1));
+        f.setTooltipText(ok ? (rootOk ? "Launch + inject " : "Launch ") + sel.label : "pick a game first");
+        f.setClickable(true);
+        f.setFocusable(true);
+        f.setOnClickListener(v -> { if (sel != null) launchAndInject(); else goTab(0); });
+        f.setElevation(dp(3));
+        pressMotion(f);
+        return f;
+    }
+
+    // ---------------------------------------------------------------- progress (M3 linear progress indicator)
+    LinearProgress topProgress;
+    volatile float progressValue = Float.NaN;   // NaN = none, < 0 = indeterminate, 0..1 = determinate
+
+    /** show the top bar: <0 indeterminate, 0..1 done fraction, NaN = only while busy / loading */
+    void progress(float p) { progressValue = p; ui.post(this::showProgress); }
+
+    void showProgress() {
+        if (topProgress == null) return;
+        float p = progressValue;
+        if (Float.isNaN(p) && (busy || storeLoading)) p = -1;
+        topProgress.set(p);
+        if (loadingView != null) {
+            boolean on = !Float.isNaN(p);
+            if (on != (loadingView.getVisibility() == View.VISIBLE)) {
+                loadingView.setVisibility(on ? View.VISIBLE : View.GONE);
+                if (on && st.motion()) { loadingView.setScaleX(0.3f); loadingView.setScaleY(0.3f); loadingView.animate().scaleX(1f).scaleY(1f).setDuration(mt(420)).setInterpolator(spring()).start(); }
+            }
+        }
+    }
+    Widgets.Loading loadingView;
+
+    final class LinearProgress extends View {
+        float value = Float.NaN;
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final long t0 = Widgets.T0;
+        LinearProgress() { super(MainActivity.this); }
+        void set(float v) { value = v; setVisibility(Float.isNaN(v) ? View.INVISIBLE : View.VISIBLE); invalidate(); }
+        @Override protected void onDraw(Canvas c) {
+            if (Float.isNaN(value)) return;
+            float w = getWidth(), h = getHeight(), r = h / 2, gap = dp(4);
+            paint.setColor(m3("secondaryContainer"));
+            if (value >= 0) {
+                float x = Math.max(h, w * Math.min(1, value));
+                paint.setColor(m3("primary"));
+                c.drawRoundRect(0, 0, x, h, r, r, paint);
+                paint.setColor(m3("secondaryContainer"));
+                if (x + gap < w) c.drawRoundRect(x + gap, 0, w, h, r, r, paint);
+            } else {
+                // indeterminate: a bar that grows / slides across, track in the gaps
+                float t = ((System.currentTimeMillis() - t0) % 1800) / 1800f;
+                float a = w * (float) Math.max(0, Math.min(1, (t - 0.0) * 1.6 - 0.3)), b = w * (float) Math.min(1, t * 1.6);
+                c.drawRoundRect(0, 0, w, h, r, r, paint);
+                paint.setColor(m3("primary"));
+                if (b - a > h) c.drawRoundRect(a, 0, b, h, r, r, paint);
+                postInvalidateOnAnimation();
+            }
+        }
+    }
+
+    void goTab(int k) {
+        if (tab == k) return;
+        flushSave();
+        if (tabScroll != null) scrollY[tab] = tabScroll.getScrollY();
+        motionDir = k > tab ? 1 : -1;
+        tab = k;
+        groupLast[group(k)] = k;
+        sfx.tab(k);
+        animateNext = true; navAnim = true;
+        rebuild();
+    }
+
+    // ---------------------------------------------------------------- Games tab
+    View gamesTab() {
+        LinearLayout split = new AdaptiveRow(dp(760));
+        split.setGravity(Gravity.TOP);
+        LinearLayout left = vbox();
+        pane(left, 28);
+        left.setPadding(dp(12), dp(12), dp(12), dp(12));
+        EditText q = new EditText(this);
+        q.setSingleLine(true);
+        q.setHint("search games");
+        q.setText(search);
+        q.setTextSize(15 * st.uiScale());
+        q.setTextColor(m3("onSurface"));
+        q.setHintTextColor(m3("onSurfaceVariant"));
+        q.setTypeface(st.typeface(false));
+        q.setBackground(st.glass() ? glassFill(0, 14) : rr(m3("surfaceContainerHigh"), 28));
+        q.setPadding(dp(20), dp(14), dp(20), dp(14));
+        q.setCompoundDrawablesRelative(icon("search", m3("onSurfaceVariant"), 22), null, null, null);
+        q.setCompoundDrawablePadding(dp(12));
+        q.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) { search = s.toString(); fillGameList(); }   // no rebuild: keeps the keyboard up
+        });
+        left.addView(q, lpm(-1, -2, 0, 2));
+        gameList = vbox();
+        left.addView(gameList);
+        fillGameList();
+        split.addView(left, lpm(0, -2, 0.9f, 0));
+        View gap = new View(this);
+        split.addView(gap, lp(Math.round(dp(12) * st.density()), Math.round(dp(12) * st.density()), 0));
+        View det = gameDetail();
+        pane(det, 28);
+        det.setPadding(dp(24), dp(22), dp(24), dp(24));
+        split.addView(det, lp(0, -2, 1.6f));
+        return split;
+    }
+
+    void fillGameList() {
+        if (gameList == null) return;
+        gameList.removeAllViews();
+        rowOf.clear();
+        List<Game> snapshot;
+        synchronized (games) { snapshot = new ArrayList<>(games); }
+        if (snapshot.isEmpty()) { gameList.addView(text("no Unity il2cpp games found", 14, col("TextDisabled"))); return; }
+        String s = search.trim().toLowerCase(Locale.US);
+        int shown = 0;
+        for (Game g : snapshot) {
+            if (!s.isEmpty() && !g.label.toLowerCase(Locale.US).contains(s) && !g.ai.packageName.toLowerCase(Locale.US).contains(s)) continue;
+            View row = gameRow(g);
+            rowOf.put(g.ai.packageName, row);
+            gameList.addView(row);
+            shown++;
+        }
+        if (shown == 0) gameList.addView(text("no game matches \"" + search + "\"", 14, col("TextDisabled")));
+    }
+
+    View gameRow(Game g) {
+        boolean s = g == sel;
+        LinearLayout r = hbox();
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        int onBg = s && !st.glass() ? m3("onSecondaryContainer") : m3("onSurface");
+        // the picked game is a full pill (secondaryContainer, or frosted on glass); the rest sit straight on the pane
+        GradientDrawable rb = s ? (st.glass() ? glassFill(0, 24) : rr(m3("secondaryContainer"), 40)) : rr(0, 16);
+        r.setBackground(ripple(rb, onBg));
+        r.setPadding(dp(12), Math.round(dp(8) * st.density()), dp(4), Math.round(dp(8) * st.density()));
+        ImageView icon = new ImageView(this);
+        if (g.icon != null) icon.setImageBitmap(g.icon);
+        icon.setClipToOutline(true);
+        GradientDrawable ib = rr(0xFF000000, s ? 30 : 12);
+        icon.setBackground(ib);
+        if (s && st.motion()) {   // icon morphs from rounded square to circle and tips over a little
+            ib.setCornerRadius(dp(12 * st.corners()));
+            android.animation.ValueAnimator va = android.animation.ValueAnimator.ofFloat(dp(12 * st.corners()), dp(22));
+            va.setDuration(mt(520)); va.setInterpolator(spring());
+            va.addUpdateListener(an -> { ib.setCornerRadius((float) an.getAnimatedValue()); icon.invalidateOutline(); });
+            va.start();
+            icon.animate().rotation(-6).setDuration(mt(520)).setInterpolator(spring()).start();
+        } else if (s) icon.setRotation(-6);
+        r.addView(icon, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout col = vbox();
+        col.setPadding(dp(12), 0, 0, 0);
+        TextView name = text(g.label, 15, onBg);
+        name.setTypeface(medium());
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(name);
+        String st = g.injected ? "● menu loaded" : g.running ? "running" : g.outdated ? "repatch needed (patched by an older rmhloader)" : g.patched ? "patched (no root)" + (rootOk ? "" : "  ·  bridge " + g.bridge) : "bridge " + g.bridge;
+        int sc = g.injected ? m3("success") : s ? M3.mix(onBg, m3("secondaryContainer"), 0.25) : g.outdated ? m3("warning") : g.running || g.bridge.equals("fresh") || g.patched ? m3("onSurfaceVariant") : m3("warning");
+        col.addView(text(st, 12, sc));
+        r.addView(col, lp(0, -2, 1));
+        ImageView star = iconView(g.fav ? "star" : "star_border", g.fav ? m3("primary") : m3("onSurfaceVariant"), 22);
+        star.setPadding(dp(10), dp(8), dp(10), dp(8));
+        star.setBackground(ripple(rr(0, 20), m3("onSurface")));
+        star.setOnClickListener(v -> {
+            g.fav = !g.fav;
+            dev.rmhloader.Settings.setFavorite(this, g.ai.packageName, g.fav);
+            sfx.play(g.fav ? "on" : "off");
+            synchronized (games) { sortGames(games); }
+            reorderGames(g);
+        });
+        r.addView(star);
+        r.setOnClickListener(v -> select(g));
+        pressMotion(r);
+        LinearLayout.LayoutParams p = lp(-1, -2, 0);
+        p.setMargins(0, dp(1), 0, dp(1));
+        r.setLayoutParams(p);
+        return r;
+    }
+
+    final Map<String, View> rowOf = new java.util.HashMap<>();
+
+    /**
+     * refill the game list with the rows gliding from their old spots to the new ones (FLIP: remember the tops, refill,
+     * start each row at its old offset, spring to 0). The (un)starred game lifts above the others while it travels
+     */
+    void reorderGames(Game hero) {
+        if (gameList == null) return;
+        Map<String, Integer> before = new java.util.HashMap<>();
+        for (Map.Entry<String, View> e : rowOf.entrySet()) before.put(e.getKey(), e.getValue().getTop());
+        fillGameList();
+        if (!st.motion()) return;
+        gameList.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                gameList.getViewTreeObserver().removeOnPreDrawListener(this);
+                android.view.animation.Interpolator in = spring();
+                for (Map.Entry<String, View> e : rowOf.entrySet()) {
+                    Integer old = before.get(e.getKey());
+                    View v = e.getValue();
+                    if (old == null || old == v.getTop()) continue;
+                    boolean isHero = e.getKey().equals(hero.ai.packageName);
+                    v.setTranslationY(old - v.getTop());
+                    long dur = mt(isHero ? 620 : 480);
+                    if (isHero) {
+                        v.setTranslationZ(dp(10));
+                        v.setScaleX(1.04f); v.setScaleY(1.04f);
+                        v.animate().translationY(0).scaleX(1f).scaleY(1f).translationZ(0).setDuration(dur).setInterpolator(in).start();
+                    } else {
+                        v.animate().translationY(0).setStartDelay(mt(40)).setDuration(dur).setInterpolator(in).start();
+                    }
+                }
+                View h = rowOf.get(hero.ai.packageName);
+                if (h instanceof ViewGroup) {   // the star pops and spins
+                    View star = ((ViewGroup) h).getChildAt(((ViewGroup) h).getChildCount() - 1);
+                    star.setScaleX(0.4f); star.setScaleY(0.4f); star.setRotation(hero.fav ? -144 : 144);
+                    star.animate().scaleX(1f).scaleY(1f).rotation(0).setDuration(mt(560)).setInterpolator(in).start();
+                }
+                return true;
+            }
+        });
+    }
+
+    TextView detailHeader;
+
+    void refreshDetailHeader() {
+        if (detailHeader != null && sel != null) detailHeader.setText(detailLine(sel));
+    }
+
+    String detailLine(Game g) {
+        return g.ai.packageName + "   ·   bridge " + g.bridge + (g.patched ? "   ·   Frida Gadget patched" : "") + (g.injected ? "   ·   menu loaded" : g.running ? "   ·   running" : "");
+    }
+
+    View gameDetail() {
+        LinearLayout d = vbox();
+        if (sel == null) { d.addView(text("pick a game", 15, col("TextDisabled"))); return d; }
+        LinearLayout hero = hbox();
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        Widgets.Cookie ck = new Widgets.Cookie(this, sel.icon, sel.label.isEmpty() ? "?" : sel.label.substring(0, 1).toUpperCase(Locale.US),
+                m3("primaryContainer"), m3("onPrimaryContainer"), st.motion() && st.bgAnimate());
+        ck.speed = st.motionSpeed();
+        hero.addView(ck, new LinearLayout.LayoutParams(dp(84), dp(84)));
+        LinearLayout ht = vbox();
+        ht.setPadding(dp(20), 0, 0, 0);
+        TextView t = text(sel.label, 32, m3("onSurface"));
+        t.setLetterSpacing(-0.015f);
+        ht.addView(t);
+        detailHeader = text(detailLine(sel), 13, m3("onSurfaceVariant"));
+        ht.addView(detailHeader);
+        hero.addView(ht, lp(0, -2, 1));
+        d.addView(hero);
+
+        LinearLayout r1 = hbox();
+        r1.setPadding(0, dp(8), 0, 0);
+        r1.addView(splitButton(rootOk ? "Launch + inject" : "Launch", "play", v -> launchAndInject(),
+                rootOk ? new String[]{"Inject now (game already open)", "Unload menu"} : null, new String[]{"bolt", "stop"},
+                new Runnable[]{this::injectNow, () -> job("unload", g -> core.stopInjector(g.ai.packageName, true))}), lpm(0, -2, 1.6f, 3));
+        if (rootOk) r1.addView(withIcon(dangerButton("Unload menu", v -> job("unload", g -> core.stopInjector(g.ai.packageName, true))), "stop"), lpm(0, -2, 1, 3));
+        d.addView(r1);
+        LinearLayout r2 = hbox();
+        r2.addView(button("Plugins ›", false, v -> goTab(1), false), lpm(0, -2, 1, 3));
+        r2.addView(button("Menu look ›", false, v -> { lookScope = cfg.followGlobal ? 0 : 1; goTab(3); }, false), lpm(0, -2, 1, 3));
+        if (rootOk) r2.addView(withIcon(button("Rebuild bridge", false, v -> job("rebuild bridge", g -> Bridge.ensure(this, g.ai, true, this::log)), true), "build"), lpm(0, -2, 1, 3));
+        d.addView(r2);
+
+        if (!rootOk) {
+            TextView w = text("No root: Launch just opens the game. For the menu use Patch + install below (then Launch loads it by itself).", 13, col("NotifWarn"));
+            w.setPadding(0, dp(6), 0, 0);
+            d.addView(w);
+        }
+        d.addView(section("No root (Frida Gadget)"));
+        LinearLayout r3 = hbox();
+        r3.addView(withIcon(button(sel.patched ? "Repatch + update" : "Patch + install", !rootOk, v -> patchAndInstall(), true), "build"), lpm(0, -2, 1.4f, 3));
+        r3.addView(withIcon(button("Update mods", false, v -> job("update mods (no root)", g -> noRoot.updateAgent(core, g.ai, cfg), false), true), "sync"), lpm(0, -2, 1, 3));
+        d.addView(r3);
+        if (sel.outdated) {
+            TextView w = text("Repatch needed: this game was patched by " + (sel.patchVer < 0 ? "an older rmhloader (from before patches were marked)" : "rmhloader v" + sel.patchVer)
+                    + ", the app is v" + NoRoot.appVersion(this) + ". Its menu misses the newer fixes until you press Repatch + update (keeps game data).", 13, col("NotifWarn"));
+            w.setPadding(0, dp(4), 0, dp(2));
+            d.addView(w);
+        }
+        TextView nr = text(sel.patched
+                ? "Patched: the menu starts by itself in this game. Repatch after changing plugins / menu or after a store update (installs as an update, keeps game data)."
+                : "Copies the game, adds Frida Gadget + the menu, re-signs it and installs it. The first time the store copy is uninstalled (Android deletes its local data; online saves stay). Uses Menu Delay and V8 from below.", 12, col("TextDisabled"));
+        nr.setPadding(0, dp(2), 0, 0);
+        d.addView(nr);
+
+        d.addView(section("Launch options"));
+        String pkg = sel.ai.packageName;
+        d.addView(row("Menu Delay (s)", slider(cfg.delay, 0, 120, 0, v -> { cfg.delay = (int) Math.round(v); cfg.save(this, pkg); })));
+        d.addView(row("Synced look", checkbox(cfg.followGlobal, "use the All games look from the Menu Look tab", v -> { cfg.followGlobal = v; cfg.save(this, pkg); })));
+        if (rootOk) d.addView(row("Auth spoof", checkbox(cfg.authSpoof, "spoof root in appsafety so games authenticate (needed by most)", v -> { cfg.authSpoof = v; cfg.save(this, pkg); if (!v && rootOk) io.execute(() -> core.stopSpoof(true)); })));
+        d.addView(row("V8 Runtime", checkbox(cfg.v8, "faster than quickjs for heavy hooks", v -> { cfg.v8 = v; cfg.save(this, pkg); })));
+        d.addView(row("Push Sounds", checkbox(cfg.sounds, "soundboard clips, converted on the headset", v -> { cfg.sounds = v; cfg.save(this, pkg); })));
+        d.addView(row("Push Patterns", checkbox(cfg.patterns, "menu background pictures", v -> { cfg.patterns = v; cfg.save(this, pkg); })));
+
+        d.addView(section("Sounds (every game)"));
+        LinearLayout rs = hbox();
+        rs.addView(withIcon(button("Add sounds", true, v -> pickSounds(), true), "upload"), lpm(0, -2, 1, 3));
+        rs.addView(withIcon(button("Manage", false, v -> soundManager(), false), "article"), lpm(0, -2, 1, 3));
+        rs.addView(withIcon(button("Push to all games", false, v -> io.execute(this::pushSoundsNow), true), "sync"), lpm(0, -2, 1, 3));
+        d.addView(rs);
+        TextView sn = text(soundCount() + " sound(s) in " + Paths.SOUNDS + ". Pick mp3 / ogg / wav / m4a files from the headset: they're converted and copied into every game's soundboard (root or no root: without root it uses the game's Android/obb folder, so allow Install unknown apps).", 12, col("TextDisabled"));
+        sn.setPadding(0, dp(2), 0, 0);
+        d.addView(sn);
+        d.addView(row("Clip length (s)", slider(Sounds.maxSec, 0, 60, 0, v -> {
+            int n = (int) Math.round(v);
+            if (n == Sounds.maxSec) return;
+            Sounds.maxSec = n;
+            dev.rmhloader.Settings.prefs(this).edit().putInt("soundMaxSec", n).apply();
+        })));
+        TextView cl = text("Keep only the first N seconds of every sound, 0 = whole file. Full songs take ~3 MB a minute per game; a soundboard rarely needs more than 15 s. Press Push to all games after changing it.", 12, col("TextDisabled"));
+        cl.setPadding(0, dp(2), 0, 0);
+        d.addView(cl);
+        d.addView(row("Mic soundboard", checkbox(Core.micGames.contains(pkg), "play your sounds through your mic in this game (menu \u203a Plugins \u203a mic soundboard). Copies your sounds into it", v -> {
+            Core.setMicGame(this, pkg, v);
+            io.execute(this::pushSoundsNow);   // on: copies the sounds in, off: removes them
+        })));
+        if (rootOk) d.addView(libsBox(pkg));
+
+        d.addView(section("Fonts (every game)"));
+        LinearLayout rf = hbox();
+        rf.addView(withIcon(button("Font library", false, v -> fontManager(), false), "article"), lpm(0, -2, 1, 3));
+        d.addView(rf);
+        TextView fn = text(fontFiles().size() + " font(s) in " + Paths.FONTS + ". The menu fills it (Text & Spacing > Save Fonts From This Game / Download Font) and shares it with every game.", 12, col("TextDisabled"));
+        fn.setPadding(0, dp(2), 0, 0);
+        d.addView(fn);
+
+        d.addView(section("Launch stats"));
+        TextView ls = text(Stats.line(this, pkg), 13, col("Text"));
+        d.addView(ls);
+        TextView lsn = text("Crashes count a tombstone written while the menu was loaded (closing the game isn't one). A bridge counts as good once the menu stays loaded for a minute.", 12, col("TextDisabled"));
+        lsn.setPadding(0, dp(2), 0, 0);
+        d.addView(lsn);
+        LinearLayout rl = hbox();
+        rl.addView(button("Reset stats", false, v -> { Stats.reset(this, pkg); rebuild(); }, false), lpm(-2, -2, 0, 3));
+        d.addView(rl);
+
+        d.addView(section("Log"));
+        miniLog = text("", 12, col("Text"));
+        miniLog.setTypeface(Typeface.MONOSPACE);
+        miniLog.setBackground(rr(m3("surfaceContainerLowest"), 12));
+        miniLog.setPadding(dp(10), dp(8), dp(10), dp(8));
+        miniLog.setOnClickListener(v -> goTab(4));
+        LinearLayout.LayoutParams lp = lp(-1, -2, 0);
+        lp.setMargins(0, dp(4), 0, 0);
+        d.addView(miniLog, lp);
+        return d;
+    }
+
+    // ---------------------------------------------------------------- Plugins tab
+    /** the comment line under the game: / soundboard: lines, as a one-line description */
+    static String pluginDesc(File f) {
+        for (String l : Files.head(f, 12).split("\n")) {
+            String s = l.trim();
+            if (!s.startsWith("//") && !s.startsWith("*") && !s.startsWith("/*")) continue;
+            s = s.replaceAll("^(/\\*+|\\*+|//+)\\s*", "").trim();
+            if (s.isEmpty() || s.matches("(?i)^(games?|soundboard)\\s*[:=].*") || s.matches("^[╔╗╚╝═║\\s]*$")) continue;
+            s = s.replaceAll("[║╔╗╚╝]", "").trim();
+            if (s.length() > 110) s = s.substring(0, 107) + "...";
+            return s;
+        }
+        return "";
+    }
+
+    View pluginsTab() {
+        LinearLayout d = vbox();
+        if (sel == null) { d.addView(text("pick a game in the Games tab first", 15, col("TextDisabled"))); return d; }
+        String pkg = sel.ai.packageName;
+        List<File> mine = Core.pluginsFor(pkg, null, null);
+        Set<String> mineNames = new java.util.HashSet<>();
+        for (File f : mine) mineNames.add(f.getName());
+        int on = 0;
+        for (File f : mine) if (!cfg.disabledPlugins.contains(f.getName())) on++;
+
+        TextView t = text(sel.label, 20, m3("onSurface"));
+        d.addView(t);
+        LinearLayout head = hbox();
+        head.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        head.addView(button("All on", false, v -> { cfg.disabledPlugins.clear(); cfg.save(this, pkg); rebuild(); }, false), lpm(-2, -2, 0, 3));
+        head.addView(button("All off", false, v -> { for (File f : mine) cfg.disabledPlugins.add(f.getName()); cfg.save(this, pkg); rebuild(); }, false), lpm(-2, -2, 0, 3));
+        d.addView(head);
+        TextView h = text(on + " of " + mine.size() + " on for this game. Changes apply on the next Launch / Inject (plugins you turn off are removed from the game then)."
+                + (sel.injected ? " The menu is running now: unload + inject again to apply." : ""), 13, col("TextDisabled"));
+        h.setPadding(dp(4), dp(4), 0, 0);
+        d.addView(h);
+
+        d.addView(section("For " + sel.label));
+        if (mine.isEmpty()) d.addView(text("no plugin has a \"// game: " + pkg + "\" line. The menu's built-in tabs still work.", 14, col("TextDisabled")));
+        for (File f : mine) {
+            String n = f.getName();
+            boolean enabled = !cfg.disabledPlugins.contains(n);
+            String desc = pluginDesc(f);
+            d.addView(row(n.replaceAll("\\.js$", ""), checkbox(enabled, (desc.isEmpty() ? "" : desc + "   ") + "(" + Math.max(1, f.length() / 1024) + " KB)", v -> {
+                if (v) cfg.disabledPlugins.remove(n); else cfg.disabledPlugins.add(n);
+                cfg.save(this, pkg);
+            })));
+        }
+
+        List<String> others = new ArrayList<>();
+        for (File f : Core.allPlugins()) if (!mineNames.contains(f.getName())) {
+            List<String> gs = Core.pluginGames(f);
+            others.add(f.getName() + "   ·   " + (gs.isEmpty() ? "no game line" : "for " + String.join(", ", gs)));
+        }
+        Collections.sort(others);
+        if (!others.isEmpty()) {
+            d.addView(section("Other games (" + others.size() + ")"));
+            TextView o = text(String.join("\n", others), 13, col("TextDisabled"));
+            o.setPadding(dp(6), dp(6), 0, 0);
+            d.addView(o);
+        }
+        TextView w = text("Plugin files live in " + Paths.PLUGINS + " (rmhloader.py --sync on the PC updates them) and " + Paths.STORE_PLUGINS + " (Store tab).", 12, col("TextDisabled"));
+        w.setPadding(dp(4), dp(10), 0, 0);
+        d.addView(w);
+        return d;
+    }
+
+    // ---------------------------------------------------------------- Store tab
+    /** official plugins update by themselves at most every 6 h; community updates only get counted (they need review) */
+    void autoStoreUpdate() {
+        SharedPreferences sp = dev.rmhloader.Settings.prefs(this);
+        long now = System.currentTimeMillis();
+        if (Store.repo(this).isEmpty() || now - sp.getLong("storeCheckedAt", 0) < 6 * 3600_000L) return;
+        sp.edit().putLong("storeCheckedAt", now).apply();
+        new Thread(() -> { int w = store.autoUpdate(); ui.post(() -> { storeWaiting = w; rebuild(); }); }).start();
+    }
+
+    void loadStore() {
+        if (storeLoading) return;
+        storeLoading = true;
+        showProgress();
+        new Thread(() -> {
+            store.refresh();
+            int w = store.updates(false).size();
+            ui.post(() -> { storeLoading = false; storeWaiting = w; showProgress(); if (tab == 2) rebuild(); });
+        }).start();
+    }
+
+    int sevColor(String sev) { return sev.equals("high") ? col("NotifError") : sev.equals("medium") ? col("NotifWarn") : col("TextDisabled"); }
+
+    /** M3 label chip: container color + on-container text */
+    TextView badge(String s, String container, String on) { return badge(s, container, on, null); }
+
+    TextView badge(String s, String container, String on, String iconName) {
+        TextView b = text(s, 11, m3(on));
+        if (iconName != null) { b.setCompoundDrawablesRelative(icon(iconName, m3(on), 14), null, null, null); b.setCompoundDrawablePadding(dp(4)); b.setGravity(Gravity.CENTER_VERTICAL); }
+        b.setTypeface(medium());
+        b.setLetterSpacing(0.04f);
+        b.setPadding(dp(8), dp(3), dp(8), dp(3));
+        b.setBackground(rr(m3(container), 8));
+        return b;
+    }
+
+    View storeTab() {
+        LinearLayout d = vbox();
+        LinearLayout head = hbox();
+        head.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        head.addView(withIcon(button(storeLoading ? "Loading..." : "Refresh list", false, v -> loadStore(), false), "sync"), lpm(-2, -2, 0, 3));
+        head.addView(withIcon(button("Upload a plugin", false, v -> uploadDialog(), false), "upload"), lpm(-2, -2, 0, 3));
+        d.addView(head);
+
+        List<Store.Plugin> idx = store.index;
+        if (idx == null || System.currentTimeMillis() - store.indexAt > 10 * 60_000L) loadStore();
+        if (idx == null) {
+            TextView l = text(store.error.isEmpty() ? "Loading plugins from github.com/" + Store.repo(this) + "..." : "Couldn't load the store: " + store.error, 14, store.error.isEmpty() ? m3("onSurfaceVariant") : m3("error"));
+            l.setPadding(dp(4), dp(16), 0, dp(10));
+            d.addView(l);
+            if (store.error.isEmpty()) { LinearProgress lpb = new LinearProgress(); lpb.set(-1); d.addView(lpb, lp(-1, dp(4), 0)); }
+            return d;
+        }
+        String[] filters = {sel != null ? "For " + sel.label : "For the selected game", "All games"};
+        if (sel == null) storeFilter = 1;
+        d.addView(row("Show", combo(filters, storeFilter, k -> { storeFilter = k; rebuild(); })));
+        TextView h = text(idx.size() + " plugins. OFFICIAL = made by swap764, updates by itself. COMMUNITY = uploaded by anyone, NOT checked: read the code before you install. Installed plugins load on the next Launch / Inject.", 13, col("TextDisabled"));
+        h.setPadding(dp(4), dp(6), 0, 0);
+        d.addView(h);
+
+        List<Store.Plugin> ups = store.updates(null);
+        if (!ups.isEmpty()) {
+            d.addView(section("Updates (" + ups.size() + ")"));
+            for (Store.Plugin p : ups) d.addView(pluginCard(p));
+        }
+        List<Store.Plugin> shown = new ArrayList<>();
+        for (Store.Plugin p : idx) if (!ups.contains(p) && (storeFilter == 1 || sel == null || p.forGame(sel.ai.packageName))) shown.add(p);
+        shown.sort((a, b) -> a.trusted != b.trusted ? (a.trusted ? -1 : 1) : a.name.compareToIgnoreCase(b.name));
+        d.addView(section(storeFilter == 0 && sel != null ? "For " + sel.label + " (" + shown.size() + ")" : "All plugins (" + shown.size() + ")"));
+        if (shown.isEmpty()) d.addView(text(storeFilter == 0 ? "nothing for this game yet. Try \"All games\", or upload one." : "the store is empty", 14, col("TextDisabled")));
+        for (Store.Plugin p : shown) d.addView(pluginCard(p));
+        return d;
+    }
+
+    View pluginCard(Store.Plugin p) {
+        LinearLayout c = vbox();
+        c.setBackground(rr(m3("surfaceContainerLow"), 16));
+        c.setPadding(dp(16), dp(14), dp(14), dp(12));
+        LinearLayout.LayoutParams cp = lp(-1, -2, 0);
+        cp.setMargins(0, dp(6), 0, 0);
+        c.setLayoutParams(cp);
+        Store.Installed inst = store.installedOf(p.id);
+        boolean hasUpdate = inst != null && !inst.version.equals(p.version);
+
+        LinearLayout top = hbox();
+        TextView n = text(p.name, 17, m3("onSurface"));
+        n.setTypeface(medium());
+        top.addView(n);
+        LinearLayout.LayoutParams bp = lp(-2, -2, 0);
+        bp.setMargins(dp(8), 0, 0, 0);
+        top.addView(p.trusted ? badge("OFFICIAL", "successContainer", "onSuccessContainer", "check") : badge("COMMUNITY · UNTRUSTED", "errorContainer", "onErrorContainer", "warning"), bp);
+        if (inst != null) { LinearLayout.LayoutParams ip = lp(-2, -2, 0); ip.setMargins(dp(6), 0, 0, 0); top.addView(badge(hasUpdate ? "UPDATE" : "INSTALLED", "primaryContainer", "onPrimaryContainer"), ip); }
+        c.addView(top);
+        if (!p.desc.isEmpty()) { TextView ds = text(p.desc, 13, col("Text")); ds.setPadding(0, dp(3), 0, 0); c.addView(ds); }
+        String meta = (p.games.isEmpty() ? "no game line" : "for " + String.join(", ", p.games)) + "  ·  by " + (p.author.isEmpty() ? "?" : p.author)
+                + "  ·  " + p.files.size() + (p.files.size() == 1 ? " file" : " files") + ", " + Math.max(1, p.size() / 1024) + " KB  ·  " + p.updated;
+        TextView m = text(meta, 12, col("TextDisabled"));
+        m.setPadding(0, dp(2), 0, 0);
+        c.addView(m);
+        TextView sc = text("scan: " + p.high + " high · " + p.medium + " medium · " + p.low + " low", 12, p.high > 0 ? col("NotifError") : p.medium > 0 ? col("NotifWarn") : col("TextDisabled"));
+        c.addView(sc);
+
+        LinearLayout btns = hbox();
+        btns.setPadding(0, dp(6), 0, 0);
+        if (inst == null) btns.addView(withIcon(button("Install", true, v -> startInstall(p), true), "download"), lpm(0, -2, 1, 3));
+        else if (hasUpdate) btns.addView(withIcon(button("Update", true, v -> startInstall(p), true), "download"), lpm(0, -2, 1, 3));
+        btns.addView(withIcon(button("View code", false, v -> fetchThen(p, files -> showCode(p.name, files)), false), "code"), lpm(0, -2, 1, 3));
+        if (inst != null) btns.addView(withIcon(dangerButton("Remove", v -> bg.execute(() -> {
+            try { store.remove(p.id); } catch (Exception e) { log("store: remove failed: " + e.getMessage()); }
+            ui.post(() -> { storeWaiting = store.updates(false).size(); rebuild(); });
+        })), "delete"), lpm(0, -2, 1, 3));
+        c.addView(btns);
+        return c;
+    }
+
+    /** download (sha-checked) on the bg thread, then run `then` on the ui thread */
+    void fetchThen(Store.Plugin p, java.util.function.Consumer<Map<String, byte[]>> then) {
+        if (busy) return;
+        setBusy(true);
+        setStatus("downloading " + p.name + "...");
+        progress(0f);
+        store.onProgress = this::progress;
+        bg.execute(() -> {
+            try {
+                Map<String, byte[]> files = store.download(p);
+                store.onProgress = null;
+                ui.post(() -> { setBusy(false); setStatus("ready"); then.accept(files); });
+            } catch (Exception e) {
+                store.onProgress = null;
+                log("store: download of " + p.name + " failed: " + e.getMessage());
+                ui.post(() -> { setBusy(false); setStatus("download failed"); });
+            }
+        });
+    }
+
+    void startInstall(Store.Plugin p) {
+        fetchThen(p, files -> {
+            if (p.trusted) { doInstall(p, files); return; }
+            String code, old;
+            try { code = Store.jsText(files); } catch (Exception e) { log("store: " + e.getMessage()); return; }
+            old = store.installedText(p.id);
+            untrustedDialog(p, files, code, old);
+        });
+    }
+
+    void doInstall(Store.Plugin p, Map<String, byte[]> files) {
+        setBusy(true);
+        bg.execute(() -> {
+            try { store.install(p, files); } catch (Exception e) { log("store: install of " + p.name + " failed: " + e.getMessage()); }
+            ui.post(() -> { setBusy(false); storeWaiting = store.updates(false).size(); rebuild(); });
+        });
+    }
+
+    /** a themed dialog: content on top, buttons at the bottom */
+    android.app.Dialog themedDialog(View content, View buttons) {
+        OverlayDialog dl = new OverlayDialog();
+        LinearLayout box = vbox();
+        if (st.glass()) pane(box, 28); else box.setBackground(rr(m3("surfaceContainerHigh"), 28));
+        box.setPadding(dp(24), dp(22), dp(24), dp(18));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(content);
+        box.addView(sv, lp(-1, 0, 1));
+        if (buttons != null) { buttons.setPadding(0, dp(10), 0, 0); box.addView(buttons, lp(-1, -2, 0)); }
+        dl.setCard(box, (int) (getResources().getDisplayMetrics().widthPixels * 0.8f), (int) (getResources().getDisplayMetrics().heightPixels * 0.85f));
+        return dl;
+    }
+
+    /** lines in `now` that aren't in `before` (multiset), and how many went away */
+    static String[] lineDiff(String before, String now) {
+        Map<String, Integer> have = new java.util.HashMap<>();
+        for (String l : before.split("\n")) have.merge(l, 1, Integer::sum);
+        StringBuilder added = new StringBuilder();
+        int nAdd = 0;
+        for (String l : now.split("\n")) {
+            Integer k = have.get(l);
+            if (k != null && k > 0) have.put(l, k - 1);
+            else { nAdd++; if (nAdd <= 80) added.append("+ ").append(l.length() > 160 ? l.substring(0, 160) + "..." : l).append('\n'); }
+        }
+        int nDel = 0;
+        for (int v : have.values()) nDel += v;
+        if (nAdd > 80) added.append("... and ").append(nAdd - 80).append(" more added lines (View code shows everything)\n");
+        return new String[]{String.valueOf(nAdd), String.valueOf(nDel), added.toString()};
+    }
+
+    void untrustedDialog(Store.Plugin p, Map<String, byte[]> files, String code, String old) {
+        boolean isUpdate = !old.isEmpty();
+        LinearLayout v = vbox();
+        ImageView wi = iconView("warning", m3("error"), 40);
+        v.addView(wi, lp(-1, dp(48), 0));
+        TextView warn = text("Not trusted", 24, m3("error"));
+        warn.setGravity(Gravity.CENTER);
+        v.addView(warn, lp(-1, -2, 0));
+        TextView msg = text((isUpdate ? "Update for \"" : "\"") + p.name + "\" was uploaded by " + (p.author.isEmpty() ? "someone" : "\"" + p.author + "\"")
+                + ", not by swap764. Nobody has checked that it is safe.\n\n"
+                + "A plugin runs inside the game with the game's full access: your account in that game, its saves, and the internet. "
+                + "A bad plugin can steal your account or ruin your saves.\n\n"
+                + "DO NOT INSTALL ANYTHING BEFORE YOU HAVE LOOKED AT THE CODE YOURSELF (View code), and read the scan below."
+                + (isUpdate ? " The code changed since you installed it: read what's new, an update can add malware to a plugin that was fine." : ""), 14, col("Text"));
+        msg.setPadding(0, dp(8), 0, dp(4));
+        v.addView(msg);
+
+        List<Scanner.Finding> now = Scanner.scan(this, code);
+        if (isUpdate) {
+            Set<String> before = new java.util.HashSet<>();
+            for (Scanner.Finding f : Scanner.scan(this, old)) before.add(f.id);
+            String[] df = lineDiff(old, code);
+            v.addView(section("What changed: +" + df[0] + " / -" + df[1] + " lines"));
+            List<String> fresh = new ArrayList<>();
+            for (Scanner.Finding f : now) if (!before.contains(f.id)) fresh.add("[" + f.sev.toUpperCase(Locale.US) + "] " + f.label);
+            if (!fresh.isEmpty()) {
+                TextView nf = text("NEW in this version:\n" + String.join("\n", fresh), 14, col("NotifError"));
+                nf.setTypeface(Typeface.DEFAULT_BOLD);
+                nf.setPadding(0, dp(4), 0, dp(4));
+                v.addView(nf);
+            }
+            TextView add = text(df[2].isEmpty() ? "(only removed lines)" : df[2], 11, col("Text"));
+            add.setTypeface(Typeface.MONOSPACE);
+            add.setBackground(rrKey("FrameBg"));
+            add.setPadding(dp(8), dp(6), dp(8), dp(6));
+            v.addView(add);
+        }
+
+        int[] cnt = Scanner.counts(now);
+        v.addView(section("Safety scan: " + cnt[0] + " high · " + cnt[1] + " medium · " + cnt[2] + " low"));
+        if (now.isEmpty()) v.addView(text("The scan found none of the patterns it knows. That does NOT mean it is safe: it only knows patterns, and clever or hidden code gets past it. Still read the code.", 13, col("NotifWarn")));
+        for (Scanner.Finding f : now) {
+            TextView l = text("[" + f.sev.toUpperCase(Locale.US) + "]  " + f.label + "  (" + f.count + "x)", 14, sevColor(f.sev));
+            l.setTypeface(Typeface.DEFAULT_BOLD);
+            l.setPadding(0, dp(6), 0, 0);
+            v.addView(l);
+            v.addView(text(f.why, 12, col("TextDisabled")));
+            if (!f.hits.isEmpty()) {
+                TextView hits = text(String.join("\n", f.hits), 11, col("Text"));
+                hits.setTypeface(Typeface.MONOSPACE);
+                hits.setPadding(dp(8), dp(2), 0, 0);
+                v.addView(hits);
+            }
+        }
+        TextView tip = text("Red flags: sending data to the internet (Discord webhooks, Telegram, paste sites, raw IPs), running shell commands, eval / new Function, reading tokens or other apps' folders, obfuscated code (_0x names, long \\x.. strings, big base64 blobs). If you don't understand the code, don't install it.", 12, col("TextDisabled"));
+        tip.setPadding(0, dp(10), 0, dp(6));
+        v.addView(tip);
+        final boolean[] ok = {false};
+        LinearLayout btns = vbox();
+        TextView[] go = new TextView[1];
+        btns.addView(checkbox(false, "I read the code myself and I accept the risk", b -> { ok[0] = b; go[0].setEnabled(b); go[0].setAlpha(b ? 1f : 0.45f); }));
+        LinearLayout r = hbox();
+        r.setPadding(0, dp(8), 0, 0);
+        android.app.Dialog[] dl = new android.app.Dialog[1];
+        r.addView(button("View code", false, x -> showCode(p.name, files), false), lpm(0, -2, 1, 3));
+        r.addView(button("Cancel", false, x -> dl[0].dismiss(), false), lpm(0, -2, 1, 3));
+        go[0] = dangerButton(isUpdate ? "Install update" : "Install anyway", x -> { if (!ok[0]) return; dl[0].dismiss(); doInstall(p, files); });
+        actions.remove(go[0]);
+        go[0].setEnabled(false); go[0].setAlpha(0.45f);
+        r.addView(go[0], lpm(0, -2, 1, 3));
+        btns.addView(r);
+        dl[0] = themedDialog(v, btns);
+        dl[0].show();
+    }
+
+    void showCode(String title, Map<String, byte[]> files) {
+        String code;
+        try { code = Store.jsText(files); } catch (Exception e) { code = e.toString(); }
+        LinearLayout v = vbox();
+        TextView t = text(title + "  ·  " + code.split("\n").length + " lines", 16, col("Text"));
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        v.addView(t);
+        int cap = 250_000;
+        TextView c = text(code.length() > cap ? code.substring(0, cap) + "\n\n... cut at 250 KB here. The full file is " + code.length() / 1024 + " KB: read it on a PC before trusting it." : code, 11, col("Text"));
+        c.setTypeface(Typeface.MONOSPACE);
+        c.setTextIsSelectable(true);
+        c.setBackground(rrKey("FrameBg"));
+        c.setPadding(dp(8), dp(6), dp(8), dp(6));
+        v.addView(c);
+        android.app.Dialog[] dl = new android.app.Dialog[1];
+        LinearLayout r = hbox();
+        r.addView(button("Close", true, x -> dl[0].dismiss(), false), lpm(0, -2, 1, 3));
+        dl[0] = themedDialog(v, r);
+        dl[0].show();
+    }
+
+    /**
+     * M3 filled text field look for any EditText: surfaceContainerHighest, rounded top, an indicator line at the
+     * bottom (primary + thicker while focused), M3 text / hint / cursor / selection colors and the app font
+     */
+    void m3Field(EditText e) {
+        e.setTextSize(16 * st.uiScale());
+        e.setTypeface(st.typeface(false));
+        e.setTextColor(m3("onSurface"));
+        e.setHintTextColor(m3("onSurfaceVariant"));
+        e.setHighlightColor(m3("primary", 0.35f));
+        GradientDrawable caret = new GradientDrawable();
+        caret.setColor(m3("primary"));
+        caret.setSize(dp(2), -1);
+        if (android.os.Build.VERSION.SDK_INT >= 29) e.setTextCursorDrawable(caret);
+        e.setPadding(dp(16), dp(14), dp(16), dp(14));
+        Runnable paint = () -> {
+            boolean f = e.hasFocus();
+            float r = dp(12);
+            GradientDrawable box = new GradientDrawable();
+            box.setColor(st.glass() ? (M3.luminance(m3("surface")) > 0.4 ? 0x18000000 : 0x22FFFFFF) : m3("surfaceContainerHighest"));
+            box.setCornerRadii(new float[]{r, r, r, r, dp(4), dp(4), dp(4), dp(4)});
+            GradientDrawable line = new GradientDrawable();
+            line.setColor(f ? m3("primary") : m3("onSurfaceVariant"));
+            android.graphics.drawable.LayerDrawable ld = new android.graphics.drawable.LayerDrawable(new Drawable[]{box, line});
+            ld.setLayerHeight(1, f ? dp(2) : Math.max(1, dp(1)));
+            ld.setLayerGravity(1, Gravity.BOTTOM | Gravity.FILL_HORIZONTAL);
+            e.setBackground(ld);
+        };
+        paint.run();
+        e.setOnFocusChangeListener((v, has) -> paint.run());
+    }
+
+    EditText field(String hint, String value, int maxLen) {
+        EditText e = new EditText(this);
+        e.setSingleLine(true);
+        e.setHint(hint);
+        e.setText(value);
+        m3Field(e);
+        e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(maxLen)});
+        e.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { if (b != c) sfx.play(c > b ? "key" : "tick", 0.7f, c > b ? 1f : 0.8f); }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        return e;
+    }
+
+    void uploadDialog() {
+        List<File> cands = new ArrayList<>();
+        for (File dir : new File[]{Paths.PLUGINS, new File(Paths.ROOT, "upload"), new File("/sdcard/Download")}) {
+            File[] fs = dir.listFiles((x, n) -> n.toLowerCase(Locale.US).endsWith(".js"));
+            if (fs != null) { java.util.Arrays.sort(fs); for (File f : fs) if (f.length() <= 600 * 1024) cands.add(f); }
+        }
+        LinearLayout v = vbox();
+        TextView t = text("Upload a plugin", 22, m3("onSurface"));
+        v.addView(t);
+        v.addView(text("It goes into a review queue. If it's approved it shows up in the store for everyone as COMMUNITY (untrusted), with your code public. "
+                + "Only upload your own work (or with the author's permission). Max 600 KB, and it needs a \"// game: <package>\" line near the top.", 13, col("TextDisabled")));
+        if (cands.isEmpty()) {
+            v.addView(text("\nNo .js files found. Put your plugin in " + Paths.PLUGINS + ", " + new File(Paths.ROOT, "upload") + " or /sdcard/Download.", 14, col("NotifWarn")));
+            android.app.Dialog[] dl = new android.app.Dialog[1];
+            LinearLayout r = hbox();
+            r.addView(button("Close", true, x -> dl[0].dismiss(), false), lpm(0, -2, 1, 3));
+            dl[0] = themedDialog(v, r);
+            dl[0].show();
+            return;
+        }
+        String[] labels = new String[cands.size()];
+        for (int i = 0; i < labels.length; i++) labels[i] = cands.get(i).getParentFile().getName() + "/" + cands.get(i).getName();
+        int[] pick = {0};
+        TextView gameInfo = text("", 13, col("TextDisabled"));
+        EditText name = field("name shown in the store", "", 40);
+        EditText desc = field("what it does (one line)", "", 300);
+        EditText author = field("your name", dev.rmhloader.Settings.prefs(this).getString("storeAuthor", ""), 32);
+        List<String> mineCommunity = new ArrayList<>();
+        mineCommunity.add("(a new plugin)");
+        if (store.index != null) for (Store.Plugin p : store.index) if (!p.trusted) mineCommunity.add(p.id);
+        int[] upd = {0};
+        Runnable onPick = () -> {
+            File f = cands.get(pick[0]);
+            List<String> gs = Core.pluginGames(f);
+            gameInfo.setText(gs.isEmpty() ? "this file has no // game: line, the server will refuse it" : "for " + String.join(", ", gs) + "  ·  " + Math.max(1, f.length() / 1024) + " KB");
+            if (name.getText().length() == 0) name.setText(f.getName().replaceAll("\\.js$", "").replace('_', ' '));
+            if (desc.getText().length() == 0) desc.setText(pluginDesc(f));
+        };
+        View[] fileCombo = new View[1];
+        LinearLayout fileRow = hbox();
+        java.util.function.Consumer<Integer>[] setPick = new java.util.function.Consumer[1];
+        setPick[0] = k -> { pick[0] = k; name.setText(""); desc.setText(""); onPick.run(); fileRow.removeAllViews(); fileRow.addView(combo(labels, k, setPick[0]), lp(-1, -2, 1)); };
+        fileRow.addView(combo(labels, 0, setPick[0]), lp(-1, -2, 1));
+        onPick.run();
+        v.addView(row("File", fileRow));
+        gameInfo.setPadding(dp(4), dp(2), 0, 0);
+        v.addView(gameInfo);
+        v.addView(row("Name", name));
+        v.addView(row("Description", desc));
+        v.addView(row("Author", author));
+        LinearLayout updRow = hbox();
+        java.util.function.Consumer<Integer>[] setUpd = new java.util.function.Consumer[1];
+        setUpd[0] = k -> { upd[0] = k; updRow.removeAllViews(); updRow.addView(combo(mineCommunity.toArray(new String[0]), k, setUpd[0]), lp(-1, -2, 1)); };
+        updRow.addView(combo(mineCommunity.toArray(new String[0]), 0, setUpd[0]), lp(-1, -2, 1));
+        v.addView(row("Update of", updRow));
+        android.app.Dialog[] dl = new android.app.Dialog[1];
+        LinearLayout r = hbox();
+        r.addView(button("Cancel", false, x -> dl[0].dismiss(), false), lpm(0, -2, 1, 3));
+        r.addView(button("Submit for review", true, x -> {
+            File f = cands.get(pick[0]);
+            List<String> gs = Core.pluginGames(f);
+            String nm = name.getText().toString().trim(), ds = desc.getText().toString().trim().replaceAll("[\\r\\n]+", " "), au = author.getText().toString().trim();
+            if (gs.isEmpty()) { gameInfo.setText("add a \"// game: <package>\" line to the top of the file first"); return; }
+            if (nm.length() < 2 || au.isEmpty()) { gameInfo.setText("name and author are needed"); return; }
+            dev.rmhloader.Settings.prefs(this).edit().putString("storeAuthor", au).apply();
+            String updates = upd[0] == 0 ? "" : mineCommunity.get(upd[0]);
+            dl[0].dismiss();
+            setStatus("uploading " + f.getName() + "...");
+            new Thread(() -> {
+                try {
+                    String id = Store.submit(nm, gs.get(0), ds, au, updates, new String(Files.read(f), "UTF-8"));
+                    log("store: uploaded " + f.getName() + " for review, upload id " + id + ". It shows up in the store once it's approved");
+                    ui.post(() -> setStatus("uploaded (id " + id + "), waiting for review"));
+                } catch (Exception e) {
+                    log("store: upload failed: " + e.getMessage());
+                    ui.post(() -> setStatus("upload failed: " + e.getMessage()));
+                }
+            }).start();
+        }, false), lpm(0, -2, 1, 3));
+        dl[0] = themedDialog(v, r);
+        dl[0].show();
+    }
+
+    // ---------------------------------------------------------------- Menu Look tab
+    View lookTab() {
+        LinearLayout d = vbox();
+        LinearLayout head = hbox();
+        if (!rootOk) lookScope = 0;
+        String[] scopes = sel != null && rootOk ? new String[]{"All games (synced)", sel.label + " only"} : new String[]{"All games (synced)"};
+        View sc = combo(scopes, Math.min(lookScope, scopes.length - 1), i -> { flushSave(); lookScope = i; rebuild(); });
+        d.addView(row("Editing", sc));
+        d.addView(menuPreview());
+
+        if (lookScope == 0 || sel == null) {
+            TextView h = text("One look for every game: games with \"Synced look\" on (the default) get these settings copied into their menu on every Launch / Inject. Only what you change here is copied; mods and plugin settings in each game are kept.", 13, col("TextDisabled"));
+            h.setPadding(dp(4), dp(4), 0, dp(4));
+            d.addView(h);
+            LinearLayout r = hbox();
+            if (rootOk) r.addView(button("Apply to all games now", true, v -> applyLookToAll(), true), lpm(0, -2, 1.3f, 3));
+            if (sel != null && rootOk) r.addView(button("Copy from " + sel.label, false, v -> copyLookFromGame(), true), lpm(0, -2, 1, 3));
+            r.addView(button("Reset", false, v -> {
+                try { globalCfg.root.put("menu", new JSONObject()); } catch (Exception ignored) {}
+                globalChanged(true);
+                log("synced look reset (games keep what they have until you change something and apply)");
+            }, false), lpm(0, -2, 0.6f, 3));
+            d.addView(r);
+            String last = "";
+            for (MenuCfg.Field f : globalCfg.all) {
+                if (f.top) continue;                          // autoSave / remember stay per game
+                if (!f.section.equals(last)) { d.addView(section(f.section)); last = f.section; }
+                d.addView(row(f.label, editor(globalCfg, f, this::globalChanged)));
+            }
+        } else {
+            LinearLayout r = hbox();
+            r.addView(button("Reload", false, v -> { gameCfg = null; gameCfgState = "loading..."; rebuild(); loadGameCfg(sel); }, false), lpm(0, -2, 1, 3));
+            r.addView(button("Reset to defaults", false, v -> resetGameCfg(), false), lpm(0, -2, 1, 3));
+            d.addView(r);
+            d.addView(text(Core.settingsPath(sel.ai.packageName), 12, col("TextDisabled")));
+            if (cfg.followGlobal) {
+                TextView w = text("This game uses the synced look, so the All games settings replace these on the next launch. Turn off \"Synced look\" on the Games tab to keep a separate look.", 13, col("NotifWarn"));
+                w.setPadding(0, dp(6), 0, 0);
+                d.addView(w);
+            }
+            if (sel.injected) {
+                TextView w = text("The menu is running in this game and saves its own settings, so it can overwrite these. Unload it first, or change them in the game.", 13, col("NotifWarn"));
+                w.setPadding(0, dp(6), 0, 0);
+                d.addView(w);
+            }
+            if (gameCfg == null) { d.addView(text(gameCfgState, 14, col("TextDisabled"))); }
+            else {
+                String last = "";
+                for (MenuCfg.Field f : gameCfg.all) {
+                    if (!f.section.equals(last)) { d.addView(section(f.section)); last = f.section; }
+                    d.addView(row(f.label, editor(gameCfg, f, restyle -> gameChanged(restyle))));
+                }
+            }
+        }
+
+        d.addView(section("This app"));
+        d.addView(row("App theme, layout, sounds, cursor", withIcon(button("Open Customize", false, v -> goTab(TAB_CUSTOMIZE), false), "tune")));
+        return d;
+    }
+
+    /** live preview of the menu look being edited (the menu's own background + colors) */
+    View menuPreview() {
+        FrameLayout f = new FrameLayout(this);
+        MenuBgView bgv = new MenuBgView(this, look, new MenuBgView.Source() {
+            @Override public MenuCfg cfg() { return shownCfg(); }
+            @Override public Map<String, float[]> colors() { return menuColorsNow(); }
+            @Override public boolean animate() { return animateBg(); }
+        });
+        f.addView(bgv, new FrameLayout.LayoutParams(-1, -1));
+        Map<String, float[]> mc = menuColorsNow();
+        LinearLayout over = vbox();
+        over.setPadding(dp(18), dp(14), dp(18), dp(14));
+        TextView a = text("Menu preview", 18, MenuLook.argb(mc.get("Text")));
+        a.setTypeface(medium());
+        over.addView(a);
+        over.addView(text("theme: " + shownThemeId() + "  ·  this is how the in-game menu looks", 13, MenuLook.argb(mc.get("TextDisabled"))));
+        LinearLayout chips = hbox();
+        chips.setPadding(0, dp(10), 0, 0);
+        for (String k : new String[]{"TabActive", "Button", "FrameBg", "Check"}) {
+            View sw = new View(this);
+            sw.setBackground(rr(MenuLook.argb(MenuLook.a(mc.get(k), 1)), 8));
+            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(dp(34), dp(20));
+            sp.setMargins(0, 0, dp(6), 0);
+            chips.addView(sw, sp);
+        }
+        over.addView(chips);
+        f.addView(over, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        f.setClipToOutline(true);
+        f.setBackground(rr(m3("surfaceContainerLowest"), 16));
+        LinearLayout.LayoutParams p = lp(-1, dp(150), 0);
+        p.setMargins(0, dp(10), 0, dp(4));
+        f.setLayoutParams(p);
+        return f;
+    }
+
+    /** take the selected game's current menu look as the synced look */
+    void copyLookFromGame() {
+        if (sel == null || !rootOk) return;
+        Game g = sel;
+        io.execute(() -> {
+            MenuCfg c = MenuCfg.parse(look, Core.readSettings(g.ai.packageName));
+            ui.post(() -> {
+                try { globalCfg.root.put("menu", new JSONObject(c.menu().toString())); } catch (Exception ignored) {}
+                globalChanged(true);
+                log("synced look copied from " + g.label + " (" + c.menu().length() + " settings). Press Apply to all games now to push it");
+            });
+        });
+    }
+
+    void resetGameCfg() {
+        if (gameCfg == null) return;
+        try {
+            gameCfg.root.put("menu", new JSONObject());
+            gameCfg.root.remove("gun");
+            gameCfg.root.put("autoSave", true);
+            gameCfg.root.put("remember", true);
+        } catch (Exception ignored) {}
+        gameChanged(true);
+        log("menu settings for " + sel.label + " reset to defaults (mods and plugin settings kept)");
+    }
+
+    /** the right control for a settings field; onChange(restyle) */
+    View editor(MenuCfg c, MenuCfg.Field f, java.util.function.Consumer<Boolean> onChange) {
+        switch (f.kind) {
+            case BOOL:
+                return checkbox(c.bool(f), f.desc, v -> { c.set(f, v); onChange.accept(f.key.equals("pattern")); });
+            case INT: case FLOAT:
+                return slider(c.num(f), f.min, f.max, f.kind == MenuCfg.Kind.INT ? 0 : f.decimals,
+                        v -> { c.set(f, f.kind == MenuCfg.Kind.INT ? (Object) (int) Math.round(v) : (Object) v); onChange.accept(false); });
+            case CHOICE:
+                return combo(f.options, (int) c.num(f), i -> { c.set(f, i); onChange.accept(true); });
+            case WRIST:
+                return combo(f.options, c.bool(f) ? 0 : 1, i -> { c.set(f, i == 0); onChange.accept(true); });
+            case THEME: {
+                String[] names = new String[look.themes.size()];
+                int idx = 0;
+                String cur = look.theme(c.str(f)).id;
+                for (int i = 0; i < names.length; i++) { names[i] = look.themes.get(i).name; if (look.themes.get(i).id.equals(cur)) idx = i; }
+                return combo(names, idx, i -> { c.set(f, look.themes.get(i).id); onChange.accept(true); });
+            }
+            case PATFILE: {
+                String[] files = MenuLook.patternFiles();
+                if (files.length == 0) return text("no images in /sdcard/rmhloader/patterns", 13, col("TextDisabled"));
+                String[] names = new String[files.length];
+                for (int i = 0; i < files.length; i++) names[i] = files[i].replaceAll("(?i)\\.(png|jpe?g)$", "");
+                int idx = Math.max(0, java.util.Arrays.asList(files).indexOf(c.str(f)));
+                return combo(names, idx, i -> { c.set(f, files[i]); onChange.accept(true); });
+            }
+        }
+        return new View(this);
+    }
+
+    // ---------------------------------------------------------------- Log tab
+    // ---------------------------------------------------------------- Info tab (questfetch + debug report)
+    // drawn like a terminal running fastfetch with the user's own config: planet logo, coloured keys, colour blocks
+    View infoTab() {
+        LinearLayout d = vbox();
+        TextView qf = terminal(d, "questfetch", 13);
+        // logo on a real character grid (Android's monospace font draws block characters wider than letters)
+        LinearLayout fetchRow = new LinearLayout(this);
+        fetchRow.setOrientation(LinearLayout.HORIZONTAL);
+        LogoView logoView = new LogoView(DeviceInfo.LOGO, 13);
+        logoView.setPadding(dp(8), dp(18), dp(28), 0);
+        fetchRow.addView(logoView, new LinearLayout.LayoutParams(-2, -2));
+        ViewGroup card = (ViewGroup) qf.getParent();
+        card.removeView(qf);
+        fetchRow.addView(qf, new LinearLayout.LayoutParams(0, -2, 1));
+        card.addView(fetchRow);
+        LinearLayout b = hbox();
+        b.addView(withIcon(button("Copy info", true, v -> copyText("rmhloader info", infoText), false), "upload"), lpm(0, -2, 1, 3));
+        b.addView(withIcon(button("Send debug report", false, v -> sendReport(), true), "upload"), lpm(0, -2, 1, 3));
+        b.addView(withIcon(button("Refresh", false, v -> rebuild(), false), "refresh"), lpm(0, -2, 1, 3));
+        LinearLayout.LayoutParams blp = lp(-1, -2, 0);
+        blp.setMargins(0, dp(8), 0, 0);
+        d.addView(b, blp);
+        TextView rep = terminal(d, "questfetch --debug" + (sel != null ? " " + sel.ai.packageName : ""), 12);
+        rep.setText(span("collecting...", DeviceInfo.DIM, false));
+        TextView gl = terminal(d, "tail " + (sel != null ? "Android/obb/" + sel.ai.packageName + "/rmhloader-game.log" : "rmhloader-game.log"), 12);
+        final Game g = sel;
+        io.execute(() -> {
+            int games, patched = 0;
+            synchronized (this.games) { games = this.games.size(); for (Game x : this.games) if (x.patched) patched++; }
+            long ver = updater.installedVersion();
+            List<String[]> rows = DeviceInfo.fetch(this, rootOk, games, patched, Core.allPlugins().size(), soundCount(), ver);
+            String report = DeviceInfo.report(this, rootOk, g != null ? g.ai : null, g != null ? g.fp : null, ver);
+            String glog = g == null ? "select a game on the Games tab" : readTail(NoRoot.obbGameLog(g.ai.packageName), 12000,
+                    "no game log yet. Patched games write one here once they were patched with this rmhloader version and started (it needs \"Install unknown apps\" for rmhloader to read it)");
+            ui.post(() -> {
+                qf.setText(fetchText(rows));
+                rep.setText(colorReport(report));
+                gl.setText(glog);
+                StringBuilder plain = new StringBuilder("rmhloader@" + Build.MODEL + "\n");
+                for (String[] r : rows) plain.append(r[0]).append(": ").append(r[1]).append('\n');
+                infoText = plain + "\n" + report;
+            });
+        });
+        return d;
+    }
+    String infoText = "";
+
+    /** a terminal panel: dark card, "❯ command" prompt line, monospace output. returns the output view */
+    TextView terminal(LinearLayout parent, String command, float sp) {
+        LinearLayout card = vbox();
+        card.setBackground(rr(DeviceInfo.BG, 14));
+        card.setPadding(dp(16), dp(12), dp(16), dp(14));
+        TextView prompt = text("", sp, DeviceInfo.TEXT);
+        prompt.setTypeface(Typeface.MONOSPACE);
+        android.text.SpannableStringBuilder p = new android.text.SpannableStringBuilder();
+        p.append(span("rmhloader", DeviceInfo.C3, true)).append(span(" ~ ", DeviceInfo.DIM, false)).append(span("❯ ", DeviceInfo.C1, true)).append(command);
+        prompt.setText(p);
+        card.addView(prompt);
+        TextView out = text("", sp, DeviceInfo.TEXT);
+        out.setTypeface(Typeface.MONOSPACE);
+        out.setTextIsSelectable(true);
+        out.setLineSpacing(0, 1.05f);
+        out.setPadding(0, dp(6), 0, 0);
+        card.addView(out);
+        LinearLayout.LayoutParams lp = lp(-1, -2, 0);
+        lp.setMargins(0, dp(12), 0, 0);
+        parent.addView(card, lp);
+        return out;
+    }
+
+    /** fastfetch layout: logo (padding top 1, left 1, right 3), then title, ----, "Key  value" rows, two rows of colour blocks */
+    CharSequence fetchText(List<String[]> rows) {
+        String title = "rmhloader@" + Build.MODEL.replace(' ', '_');
+        List<CharSequence> right = new ArrayList<>();
+        right.add("");
+        android.text.SpannableStringBuilder t = new android.text.SpannableStringBuilder();
+        t.append(span("rmhloader", DeviceInfo.TITLE, true)).append(span("@", DeviceInfo.TEXT, false)).append(span(Build.MODEL.replace(' ', '_'), DeviceInfo.TITLE, true));
+        right.add(t);
+        right.add(span(new String(new char[title.length()]).replace('\0', '-'), DeviceInfo.TEXT, false));
+        for (String[] r : rows) {
+            android.text.SpannableStringBuilder l = new android.text.SpannableStringBuilder();
+            l.append(span(r[0], DeviceInfo.KEY, true)).append("  ").append(span(r[1], DeviceInfo.TEXT, false));
+            right.add(l);
+        }
+        right.add("");
+        for (int row = 0; row < 2; row++) {
+            android.text.SpannableStringBuilder bl = new android.text.SpannableStringBuilder();
+            for (int c : DeviceInfo.BLOCKS) bl.append(span("███", row == 0 ? c : MenuLook.argb(new float[]{((c >> 16) & 255) / 255f * 0.6f, ((c >> 8) & 255) / 255f * 0.6f, (c & 255) / 255f * 0.6f, 1f}), false));
+            right.add(bl);
+        }
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+        for (int i = 0; i < right.size(); i++) { sb.append(right.get(i)); if (i < right.size() - 1) sb.append('\n'); }
+        return sb;
+    }
+
+    /** fastfetch logo drawn cell by cell: block characters as exact rectangles, everything else centred in its cell */
+    final class LogoView extends View {
+        final String[] lines; final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final float cw, ch;
+        int cols;
+        LogoView(String[] src, float sp) {
+            super(MainActivity.this);
+            lines = src;
+            paint.setTypeface(Typeface.MONOSPACE);
+            paint.setTextSize(sp * getResources().getDisplayMetrics().scaledDensity);
+            cw = paint.measureText("M");
+            ch = paint.getFontSpacing() * 1.05f;
+            for (String l : src) cols = Math.max(cols, l.replaceAll("\\$[1-3]", "").length());
+        }
+        @Override protected void onMeasure(int w, int h) {
+            setMeasuredDimension((int) Math.ceil(cols * cw) + getPaddingLeft() + getPaddingRight(), (int) Math.ceil(lines.length * ch) + getPaddingTop() + getPaddingBottom());
+        }
+        @Override protected void onDraw(Canvas c) {
+            float x0 = getPaddingLeft(), y0 = getPaddingTop();
+            Paint.FontMetrics fm = paint.getFontMetrics();
+            for (int r = 0; r < lines.length; r++) {
+                String l = lines[r];
+                int color = DeviceInfo.C1, col = 0;
+                for (int i = 0; i < l.length(); i++) {
+                    char k = l.charAt(i);
+                    if (k == '$' && i + 1 < l.length() && l.charAt(i + 1) >= '1' && l.charAt(i + 1) <= '3') {
+                        int n = l.charAt(++i) - '0';
+                        color = n == 1 ? DeviceInfo.C1 : n == 2 ? DeviceInfo.C2 : DeviceInfo.C3;
+                        continue;
+                    }
+                    float x = x0 + col * cw, y = y0 + r * ch;
+                    col++;
+                    if (k == ' ') continue;
+                    paint.setColor(color);
+                    switch (k) {
+                        case '█': c.drawRect(x, y, x + cw + 0.5f, y + ch + 0.5f, paint); break;
+                        case '▀': c.drawRect(x, y, x + cw + 0.5f, y + ch / 2, paint); break;
+                        case '▄': c.drawRect(x, y + ch / 2, x + cw + 0.5f, y + ch + 0.5f, paint); break;
+                        case '░': case '▒': case '▓':
+                            paint.setAlpha(k == '░' ? 70 : k == '▒' ? 130 : 200);
+                            c.drawRect(x, y, x + cw + 0.5f, y + ch + 0.5f, paint);
+                            break;
+                        default:
+                            String g = String.valueOf(k);
+                            c.drawText(g, x + (cw - paint.measureText(g)) / 2, y + (ch - fm.bottom - fm.top) / 2, paint);
+                    }
+                }
+            }
+        }
+    }
+
+    CharSequence logoLine(String src, int width) {
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+        int color = DeviceInfo.C1, vis = 0;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\$([1-3])").matcher(src);
+        int at = 0;
+        while (true) {
+            boolean f = m.find();
+            String chunk = src.substring(at, f ? m.start() : src.length());
+            if (!chunk.isEmpty()) { sb.append(span(chunk, color, false)); vis += chunk.length(); }
+            if (!f) break;
+            int k = m.group(1).charAt(0) - '0';
+            color = k == 1 ? DeviceInfo.C1 : k == 2 ? DeviceInfo.C2 : DeviceInfo.C3;
+            at = m.end();
+        }
+        for (; vis < width; vis++) sb.append(' ');
+        return sb;
+    }
+
+    /** debug report: [section] headers in the title colour, keys in the key colour, NO / NOT in red */
+    CharSequence colorReport(String rep) {
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+        for (String line : rep.split("\n", -1)) {
+            if (line.startsWith("[")) sb.append(span(line, DeviceInfo.TITLE, true));
+            else if (line.startsWith("  ") && line.length() > 17) {
+                sb.append(span(line.substring(0, 17), DeviceInfo.KEY, false));
+                String v = line.substring(17);
+                sb.append(v.startsWith("NO") || v.startsWith("NOT") || v.contains("NOT granted") ? span(v, 0xFFFFB4AB, true) : span(v, DeviceInfo.TEXT, false));
+            } else sb.append(span(line, DeviceInfo.TEXT, false));
+            sb.append('\n');
+        }
+        return sb;
+    }
+
+    CharSequence span(String s, int color, boolean bold) {
+        android.text.SpannableString sp = new android.text.SpannableString(s);
+        sp.setSpan(new android.text.style.ForegroundColorSpan(color), 0, s.length(), 0);
+        if (bold) sp.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), 0, s.length(), 0);
+        return sp;
+    }
+
+    void copyText(String label, String s) {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(android.content.ClipData.newPlainText(label, s));
+        sfx.play("copy");
+        log("copied " + label + " to the clipboard (" + s.length() + " chars)");
+    }
+
+    static String readTail(File f, int max, String missing) {
+        if (!f.isFile()) return missing;
+        try {
+            byte[] b = Files.read(f);
+            String t = new String(b, "UTF-8");
+            return t.length() > max ? "…\n" + t.substring(t.length() - max) : t;
+        } catch (Exception e) { return "can't read " + f + ": " + e.getMessage(); }
+    }
+
+    // ---------------------------------------------------------------- debug report upload
+    void sendReport() {
+        Game g = sel;
+        new M3Dialog()
+                .title("Send debug report?")
+                .message("Uploads one text file to the rmhloader server and gives you a 6-letter code to post (Discord etc).\n\n"
+                        + "It has: the Info tab (headset model, Android build, storage, permissions, your installed games count)"
+                        + (g != null ? ", and for " + g.label + ": its version, patch state, crash report, game log and the recorded logcat" : "")
+                        + ".\nGame logs can contain your in-game name or ids.\n\nOnly the rmhloader dev can open it with the code. It's deleted after 7 days.")
+                .positive("Send", (d, w) -> job("send debug report", x -> {
+                    String code = uploadReport(g);
+                    log("debug report sent: code " + code + " (valid 7 days)");
+                    ui.post(() -> showReportCode(code));
+                }, false))
+                .negative("Cancel", null).show();
+    }
+
+    /** background thread */
+    String uploadReport(Game g) throws Exception {
+        if (Store.uploadUrl().isEmpty()) throw new Exception("no server set in this build");
+        long ver = updater.installedVersion();
+        int games, patched = 0;
+        synchronized (this.games) { games = this.games.size(); for (Game x : this.games) if (x.patched) patched++; }
+        StringBuilder t = new StringBuilder();
+        t.append("rmhloader@").append(Build.MODEL).append('\n');
+        for (String[] r : DeviceInfo.fetch(this, rootOk, games, patched, Core.allPlugins().size(), soundCount(), ver)) t.append(r[0]).append(": ").append(r[1]).append('\n');
+        t.append('\n').append(DeviceInfo.report(this, rootOk, g != null ? g.ai : null, g != null ? g.fp : null, ver));
+        if (g != null) {
+            String pkg = g.ai.packageName;
+            t.append("\n==== crashes ====\n").append(CrashReader.read(pkg, g.ai.uid, rootOk, canReadLogs()));
+            t.append("\n==== game log ====\n").append(readTail(NoRoot.obbGameLog(pkg), 120000, "none"));
+            t.append("\n\n==== logcat (last recording) ====\n").append(readTail(GameLogcat.fileFor(pkg), 300000, "none recorded (Logcat tab)"));
+        }
+        synchronized (appLog) { t.append("\n\n==== rmhloader log ====\n").append(appLog.length() > 60000 ? appLog.substring(appLog.length() - 60000) : appLog); }
+        String text = t.length() > 590000 ? t.substring(0, 590000) + "\n[cut]" : t.toString();
+        JSONObject b = new JSONObject();
+        b.put("text", text);
+        byte[] body = b.toString().getBytes("UTF-8");
+        java.net.HttpURLConnection c = Updater.open(Store.uploadUrl() + "/v1/report/submit");
+        c.setRequestMethod("POST");
+        c.setDoOutput(true);
+        c.setRequestProperty("Content-Type", "application/json");
+        c.setFixedLengthStreamingMode(body.length);
+        try (java.io.OutputStream o = c.getOutputStream()) { o.write(body); }
+        int st = c.getResponseCode();
+        java.io.InputStream in = st < 400 ? c.getInputStream() : c.getErrorStream();
+        String resp = in == null ? "" : new String(Files.readAll(in), "UTF-8");
+        JSONObject r;
+        try { r = new JSONObject(resp); } catch (Exception e) { throw new Exception("server answered " + st + (st == 404 ? " (the server doesn't have debug reports yet)" : "")); }
+        if (!r.optBoolean("ok")) throw new Exception(r.optString("err", "server answered " + st));
+        return r.getString("code");
+    }
+
+    void showReportCode(String code) {
+        TextView big = text(code, 44, m3("primary"));
+        big.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        big.setGravity(Gravity.CENTER);
+        big.setLetterSpacing(0.2f);
+        big.setTextIsSelectable(true);
+        big.setPadding(dp(16), dp(20), dp(16), dp(8));
+        new M3Dialog()
+                .title("Debug report sent")
+                .view(big)
+                .message("Post this code to the rmhloader dev. It works for 7 days.")
+                .positive("Copy code", (d, w) -> copyText("report code", code))
+                .negative("Close", null).show();
+    }
+
+    // ---------------------------------------------------------------- Logcat tab
+    final GameLogcat logcat = new GameLogcat();
+    TextView logcatView, logcatHead;
+
+    boolean canReadLogs() { return rootOk || checkSelfPermission(android.Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED; }
+
+    void startLogcat(Game g) {
+        logcat.start(g.ai.packageName, g.ai.uid, rootOk, cfg.logcatWarn, () -> ui.post(this::refreshLogcat));
+        log("logcat: recording " + g.label + " -> " + GameLogcat.fileFor(g.ai.packageName));
+        ui.post(this::refreshLogcat);
+    }
+
+    void refreshLogcat() {
+        if (logcatView == null || tab != 6) return;
+        boolean atEnd = tabScroll != null && tabScroll.getScrollY() + tabScroll.getHeight() >= logcatView.getHeight() - 60;
+        logcatView.setText(logcat.pkg == null ? "" : logcat.text(30000));
+        if (logcatHead != null) logcatHead.setText(logcat.pkg == null ? "not recording"
+                : (logcat.running ? "recording " : "stopped: ") + logcat.pkg + "  ·  " + logcat.total + " lines  ·  saved to " + GameLogcat.fileFor(logcat.pkg));
+        if (atEnd && tabScroll != null) tabScroll.post(() -> tabScroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    // ---------------------------------------------------------------- Mic tab (system-wide mic soundboard, root)
+    SysMic sysMic;
+    volatile boolean sysMicOn;
+    TextView sysMicStatus, sysMicLog;
+
+    View micTab() {
+        LinearLayout d = vbox();
+        d.addView(text("Mic soundboard", 20, m3("onSurface")));
+        TextView h = text("Two ways to play your sounds through your microphone:\n"
+                + "  \u2022 In a game: open the menu \u203a Plugins \u203a mic soundboard (every game, root or no root). Turn on \"Mic soundboard\" for the game on the Games tab so your sounds get copied into it.\n"
+                + "  \u2022 Everywhere (root): below. rmhloader hooks the headset's audio service, so every app that records the mic gets the sound as your voice: Meta party chat, every game's voice chat, recorders.", 13, m3("onSurfaceVariant"));
+        h.setPadding(0, dp(4), 0, dp(4));
+        d.addView(h);
+        if (!rootOk) {
+            TextView w = text("System-wide needs root. Use the in-game one from the menu.", 14, col("NotifWarn"));
+            w.setPadding(0, dp(8), 0, 0);
+            d.addView(w);
+            return d;
+        }
+        android.content.SharedPreferences pr = dev.rmhloader.Settings.prefs(this);
+        d.addView(section("Everywhere (root)"));
+        sysMicStatus = text(sysMicOn ? "hook loaded in audioserver" : "not loaded (Play loads it)", 13, sysMicOn ? col("NotifSuccess") : m3("onSurfaceVariant"));
+        d.addView(sysMicStatus);
+        LinearLayout b = hbox();
+        b.addView(withIcon(button("Stop sound", true, v -> io.execute(() -> { try { sysMic.stopSound(); } catch (Exception e) { log("mic: " + e.getMessage()); } stopPreview(); }), false), "stop"), lpm(0, -2, 1, 3));
+        b.addView(withIcon(button(sysMicOn ? "Unload hook" : "Load hook", false, v -> io.execute(() -> {
+            if (sysMicOn) { sysMic.stop(); sysMicOn = false; log("mic: audioserver hook unloaded"); }
+            else micStart();
+            ui.post(this::rebuild);
+        }), true), sysMicOn ? "clear" : "bolt"), lpm(0, -2, 1, 3));
+        b.addView(withIcon(button("Status", false, v -> io.execute(() -> { try { sysMic.status(); Thread.sleep(400); } catch (Exception e) { log("mic: " + e.getMessage()); } ui.post(this::refreshMicLog); }), false), "refresh"), lpm(0, -2, 1, 3));
+        d.addView(b);
+        d.addView(row("Volume", slider(pr.getFloat("micVol", 1f), 0, 10, 2, v -> { pr.edit().putFloat("micVol", v.floatValue()).apply(); micSettings(); })));
+        d.addView(row("Mute real voice", checkbox(pr.getBoolean("micMute", false), "only the sound goes out while it plays", v -> { pr.edit().putBoolean("micMute", v).apply(); micSettings(); })));
+        d.addView(row("Loop", checkbox(pr.getBoolean("micLoop", false), "repeat until Stop sound", v -> { pr.edit().putBoolean("micLoop", v).apply(); micSettings(); })));
+        d.addView(row("Hear it myself", checkbox(pr.getBoolean("micHear", true), "also play it on the headset (apps never play your mic back to you)", v -> pr.edit().putBoolean("micHear", v).apply())));
+
+        List<File> sounds = soundFiles();
+        d.addView(section("Sounds (" + sounds.size() + ")"));
+        if (sounds.isEmpty()) d.addView(text("No sounds yet: add some on the Games tab (Sounds \u203a Add sounds).", 13, col("TextDisabled")));
+        for (File f : sounds) {
+            LinearLayout r = hbox();
+            r.setGravity(Gravity.CENTER_VERTICAL);
+            r.setPadding(0, dp(2), 0, dp(2));
+            TextView n = text(f.getName().replaceAll("\\.[^.]+$", ""), 14, m3("onSurface"));
+            r.addView(n, lpm(0, -2, 1, 3));
+            r.addView(withIcon(button("Play", false, v -> io.execute(() -> micPlay(f)), false), "play"), lpm(-2, -2, 0, 3));
+            d.addView(r);
+        }
+        d.addView(section("Hook log"));
+        sysMicLog = terminal(d, "cat " + SysMic.log().getPath(), 11);
+        refreshMicLog();
+        return d;
+    }
+
+    void refreshMicLog() {
+        if (sysMicLog == null) return;
+        StringBuilder sb = new StringBuilder();
+        for (String l : SysMic.tail(6000).split("\n")) if (!l.trim().isEmpty()) sb.append(l).append('\n');
+        sysMicLog.setText(sb.length() == 0 ? "(nothing yet)" : sb.toString().trim());
+    }
+
+    boolean micStart() {
+        try {
+            String err = sysMic.start();
+            if (err != null) { log("mic: " + err); return false; }
+            sysMicOn = true;
+            log("mic: audioserver hook loaded");
+            ui.post(this::refreshMicLog);
+            return true;
+        } catch (Exception e) { log("mic: couldn't start: " + e); return false; }
+    }
+
+    void micSettings() {
+        if (!sysMicOn) return;
+        android.content.SharedPreferences pr = dev.rmhloader.Settings.prefs(this);
+        io.execute(() -> { try { sysMic.settings(pr.getFloat("micVol", 1f), pr.getBoolean("micMute", false), pr.getBoolean("micLoop", false)); } catch (Exception e) { log("mic: " + e.getMessage()); } });
+    }
+
+    void micPlay(File f) {
+        android.content.SharedPreferences pr = dev.rmhloader.Settings.prefs(this);
+        if (!sysMicOn && !micStart()) return;
+        ui.post(this::rebuild);
+        try {
+            sysMic.play(f, pr.getFloat("micVol", 1f), pr.getBoolean("micMute", false), pr.getBoolean("micLoop", false));
+            if (pr.getBoolean("micHear", true)) ui.post(() -> playPreview(f));
+            Thread.sleep(300);
+        } catch (Exception e) { log("mic: " + e.getMessage()); }
+        ui.post(this::refreshMicLog);
+    }
+
+    View logcatTab() {
+        LinearLayout d = vbox();
+        String pkg = sel != null ? sel.ai.packageName : null;
+        TextView t = text(sel != null ? sel.label : "select a game on the Games tab", 20, m3("onSurface"));
+        d.addView(t);
+        if (!canReadLogs()) {
+            TextView w = text("No root: Android only shows rmhloader its own log lines. To see the game's, run this once from a PC (SideQuest / adb):\n"
+                    + "  adb shell pm grant dev.rmhloader android.permission.READ_LOGS\nthen fully close and reopen rmhloader. The Game log below works without it.", 13, col("NotifWarn"));
+            w.setTypeface(Typeface.MONOSPACE);
+            w.setTextIsSelectable(true);
+            w.setPadding(0, dp(6), 0, dp(6));
+            d.addView(w);
+        }
+        LinearLayout b = hbox();
+        b.addView(withIcon(button(logcat.running ? "Restart" : "Start", true, v -> { if (sel != null) startLogcat(sel); rebuild(); }, false), "play"), lpm(0, -2, 1, 3));
+        b.addView(withIcon(button("Stop", false, v -> { logcat.stop(); rebuild(); }, false), "stop"), lpm(0, -2, 1, 3));
+        b.addView(withIcon(button("Copy", false, v -> copyText("logcat", logcat.text(200000)), false), "upload"), lpm(0, -2, 1, 3));
+        b.addView(withIcon(button("Launch game", false, v -> launchAndInject(), true), "play"), lpm(0, -2, 1, 3));
+        d.addView(b);
+        if (pkg != null) {
+            d.addView(row("Start with Launch", checkbox(cfg.logcatOnLaunch, "record this game's logcat every time you press Launch", v -> { cfg.logcatOnLaunch = v; cfg.save(this, pkg); })));
+            d.addView(row("Warnings + errors only", checkbox(cfg.logcatWarn, "hide info / debug lines (applies on the next Start)", v -> { cfg.logcatWarn = v; cfg.save(this, pkg); })));
+        }
+        d.addView(section("Logcat"));
+        logcatHead = text("", 12, m3("onSurfaceVariant"));
+        d.addView(logcatHead);
+        logcatView = text("", 11, col("Text"));
+        logcatView.setTypeface(Typeface.MONOSPACE);
+        logcatView.setTextIsSelectable(true);
+        logcatView.setBackground(rrKey("FrameBg"));
+        logcatView.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams lp = lp(-1, -2, 0);
+        lp.setMargins(0, dp(6), 0, 0);
+        d.addView(logcatView, lp);
+        if (pkg != null) {
+            d.addView(section("Game log (patched game: loader + menu messages, no root needed)"));
+            TextView gl = text(readTail(NoRoot.obbGameLog(pkg), 12000, "none yet (patch with this rmhloader version, then start the game)"), 11, col("Text"));
+            gl.setTypeface(Typeface.MONOSPACE);
+            gl.setTextIsSelectable(true);
+            gl.setBackground(rrKey("FrameBg"));
+            gl.setPadding(dp(10), dp(8), dp(10), dp(8));
+            d.addView(gl, lp(-1, -2, 0));
+        }
+        if (pkg != null) {
+            LinearLayout cb = hbox();
+            cb.addView(withIcon(button("Read crashes", true, v -> readCrashes(), false), "warning"), lpm(0, -2, 1, 3));
+            cb.addView(withIcon(button("Copy", false, v -> copyText("crash report", crashText), false), "upload"), lpm(0, -2, 1, 3));
+            LinearLayout.LayoutParams clp = lp(-1, -2, 0);
+            clp.setMargins(0, dp(14), 0, 0);
+            d.addView(cb, clp);
+            crashView = terminal(d, "crashes " + pkg, 11);
+            crashView.setText(crashText.isEmpty() || !pkg.equals(crashPkg) ? "press Read crashes" : crashText);
+        }
+        ui.post(this::refreshLogcat);
+        return d;
+    }
+
+    TextView crashView;
+    String crashText = "", crashPkg = "";
+
+    void readCrashes() {
+        if (sel == null) return;
+        Game g = sel;
+        if (crashView != null) crashView.setText("reading...");
+        io.execute(() -> {
+            String t = CrashReader.read(g.ai.packageName, g.ai.uid, rootOk, canReadLogs());
+            ui.post(() -> { crashText = t; crashPkg = g.ai.packageName; if (crashView != null) crashView.setText(colorReport(t)); });
+        });
+    }
+
+    View logTab() {
+        LinearLayout d = vbox();
+        LinearLayout head = hbox();
+        TextView t = text(sel != null ? sel.label : "", 20, m3("onSurface"));
+        head.addView(t, lp(0, -2, 1));
+        head.addView(button("Clear", false, v -> { synchronized (appLog) { appLog.setLength(0); } logSig = ""; refreshLogs(); }, false));
+        d.addView(head);
+        logView = text("", 12, col("Text"));
+        logView.setTypeface(Typeface.MONOSPACE);
+        logView.setTextIsSelectable(true);
+        logView.setBackground(rrKey("FrameBg"));
+        logView.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams lp = lp(-1, -2, 0);
+        lp.setMargins(0, dp(6), 0, 0);
+        d.addView(logView, lp);
+        return d;
+    }
+
+    // ================================================================ app style: host window, background, cursor, boot
+    AppStyle st;
+    UiSfx sfx;
+    FrameLayout host, slot;
+    AppBgView appBg;
+    MenuBgView appMenuBg;
+    CursorView cursor;
+    BootView boot;
+    volatile String lastLine = "";
+    boolean animateNext, navAnim;
+    int motionDir = 1;
+    final ExecutorService toolsExec = Executors.newSingleThreadExecutor();   // Tools tab shell commands
+
+    int m3(String role, float alpha) { return (m3(role) & 0x00FFFFFF) | (Math.round(Math.max(0, Math.min(1, alpha)) * 255) << 24); }
+
+    /** motion duration scaled by the Motion speed setting */
+    long mt(long ms) { return Math.max(1, Math.round(ms / st.motionSpeed())); }
+
+    /** the window: animated background, the tab UI (rebuilt), cursor on top. Built once, rebuild() only swaps the slot */
+    void buildHost() {
+        host = new FrameLayout(this);
+        appBg = new AppBgView(this);
+        host.addView(appBg, new FrameLayout.LayoutParams(-1, -1));
+        appMenuBg = new MenuBgView(this, look, new MenuBgView.Source() {
+            @Override public MenuCfg cfg() { return globalCfg; }
+            @Override public Map<String, float[]> colors() { return look.colors(globalCfg.str("theme"), MainActivity.this, (float) globalCfg.root.optDouble("rainbowSpeed", 0.05)); }
+            @Override public boolean animate() { return st.bgAnimate(); }
+        });
+        host.addView(appMenuBg, new FrameLayout.LayoutParams(-1, -1));
+        slot = new FrameLayout(this);
+        host.addView(slot, new FrameLayout.LayoutParams(-1, -1));
+        cursor = new CursorView(this);
+        host.addView(cursor, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(host);
+    }
+
+    /** push the current style into the long-lived views (no rebuild needed for these) */
+    void applyHostStyle() {
+        if (host == null || S == null) return;
+        String bgk = st.bg();
+        Glass.on = st.glass() && !bgk.equals("menu");
+        Glass.blur = st.glassBlur();
+        Glass.refraction = st.glassRefraction(); Glass.depth = st.glassDepth(); Glass.dispersion = st.glassDispersion();
+        Glass.lightAngle = st.glassLightAngle(); Glass.lightI = st.glassLight();
+        Glass.frame();
+        if (!Glass.on) Glass.backdrop = null;
+        appBg.set(bgk, st.bgStrength(), st.bgSpeed(), st.bgAnimate(), m3("surface"), m3("primary"), m3("secondary"), m3("tertiary"), m3("onSurface"), m3("primaryContainer"), st.bgFollow());
+        appMenuBg.setVisibility(bgk.equals("menu") ? View.VISIBLE : View.GONE);
+        appMenuBg.setAlpha(st.bgStrength());
+        styleCursor(cursor);
+    }
+
+    void styleCursor(CursorView c) { c.style(st.cursor(), st.cursorSize(), st.cursorColor(), st.cursorTrail(), m3("primary"), m3("tertiary")); }
+
+    /** hide / show the Quest's own cursor over this app (root: agent in vrshell, see Core.shellCursor) */
+    void syncQuestPointer() {
+        if (!rootOk) return;
+        boolean want = st.hidePointer() && !st.cursor().equals("off");
+        io.execute(() -> {
+            String tok = "";
+            if (want) for (int i = 0; i < 10 && (tok = Core.ownPanelToken(getPackageName())).isEmpty(); i++) {
+                try { Thread.sleep(500); } catch (InterruptedException ignored) {}
+            }
+            if (want && tok.isEmpty()) { log("Quest pointer: couldn't find this app's panel, the Quest cursor stays"); return; }
+            core.shellCursor(tok);
+        });
+    }
+
+    void configureSfx(boolean bootSound) {
+        boolean on = st.sfx();
+        String pack = st.sfxPack();
+        float vol = st.sfxVol();
+        boolean hov = st.sfxHover();
+        io.execute(() -> { sfx.configure(on, pack, vol, hov); if (bootSound) sfx.playWhenReady("boot"); });
+    }
+
+    void showBoot(boolean withSound) {
+        if (boot != null) return;
+        if (S == null) colorsNow();
+        boot = new BootView(this, st.boot().equals("off") ? "material" : st.boot(), S,
+                () -> lastLine.isEmpty() ? status : lastLine, () -> { boot = null; sfx.play("whoosh"); enterMotion(tabScroll != null ? tabScroll.getChildAt(0) : null); });
+        boot.font = st.emphasized();
+        host.addView(boot, new FrameLayout.LayoutParams(-1, -1));
+        configureSfx(withSound);
+    }
+
+    void bootReady() { if (boot != null) boot.ready(); }
+
+    /**
+     * press / hover motion with a spring: Material squishes (shrinks + corners tighten, like the menu's m3Button),
+     * Liquid Glass swells. Letting go springs back past 1 by the Bounce amount.
+     */
+    void pressMotion(View v) {
+        if (!st.motion()) return;
+        boolean glass = st.glass();
+        android.animation.StateListAnimator sla = new android.animation.StateListAnimator();
+        sla.addState(new int[]{android.R.attr.state_pressed}, scaleTo(v, glass ? 1.06f : 0.94f, 110, new android.view.animation.DecelerateInterpolator()));
+        sla.addState(new int[]{android.R.attr.state_hovered}, scaleTo(v, 1.035f, 320, spring()));
+        sla.addState(new int[0], scaleTo(v, 1f, 420, spring()));
+        v.setStateListAnimator(sla);
+        if (glass) return;
+        Drawable bgd = v.getBackground();
+        if (bgd instanceof android.graphics.drawable.RippleDrawable) bgd = ((android.graphics.drawable.RippleDrawable) bgd).getDrawable(0);
+        if (!(bgd instanceof GradientDrawable)) return;
+        GradientDrawable g = (GradientDrawable) bgd;
+        float base = g.getCornerRadius();
+        if (base <= 0) return;
+        final android.animation.ValueAnimator[] cur = {null};
+        v.setOnTouchListener((x, e) -> {
+            int act = e.getActionMasked();
+            if (act != MotionEvent.ACTION_DOWN && act != MotionEvent.ACTION_UP && act != MotionEvent.ACTION_CANCEL) return false;
+            if (cur[0] != null) cur[0].cancel();
+            boolean down = act == MotionEvent.ACTION_DOWN;
+            android.animation.ValueAnimator va = android.animation.ValueAnimator.ofFloat(g.getCornerRadius(), down ? base * 0.45f : base);
+            va.setDuration(mt(down ? 120 : 460));
+            va.setInterpolator(down ? new android.view.animation.DecelerateInterpolator() : spring());
+            va.addUpdateListener(an -> g.setCornerRadius(Math.max(0, (float) an.getAnimatedValue())));
+            va.start();
+            cur[0] = va;
+            return false;
+        });
+    }
+
+    android.animation.Animator scaleTo(View v, float s, long ms) { return scaleTo(v, s, ms, new android.view.animation.DecelerateInterpolator()); }
+
+    android.animation.Animator scaleTo(View v, float s, long ms, android.animation.TimeInterpolator in) {
+        android.animation.ObjectAnimator a = android.animation.ObjectAnimator.ofPropertyValuesHolder(v,
+                android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, s), android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, s));
+        a.setDuration(mt(ms));
+        a.setInterpolator(in);
+        return a;
+    }
+
+    /** a tab's content comes in: children spring up + fade in one after another */
+    void enterMotion(View body) {
+        if (body == null || !st.motion() || boot != null) return;
+        android.view.animation.Interpolator in = spring();
+        if (body instanceof ViewGroup && ((ViewGroup) body).getChildCount() > 0) {
+            ViewGroup g = (ViewGroup) body;
+            int n = Math.min(g.getChildCount(), 18);
+            for (int i = 0; i < n; i++) {
+                View c = g.getChildAt(i);
+                c.setAlpha(0f);
+                c.setTranslationY(dp(22) * motionDir);
+                c.setScaleX(0.97f); c.setScaleY(0.97f);
+                c.animate().alpha(1f).translationY(0).scaleX(1f).scaleY(1f).setStartDelay(mt(i * 32L)).setDuration(mt(520)).setInterpolator(in).start();
+            }
+        } else {
+            body.setAlpha(0f);
+            body.setTranslationY(dp(18));
+            body.animate().alpha(1f).translationY(0).setDuration(mt(480)).setInterpolator(in).start();
+        }
+    }
+
+    // ---------------------------------------------------------------- window input hooks: cursor, ui sounds
+    final int[] hostLoc = new int[2];
+    View hoverView;
+    float downX, downY;
+    boolean downMoved;
+
+    /** deepest visible, enabled, clickable view under (x, y) in v's coordinates */
+    static View clickableAt(View v, float x, float y) {
+        if (v.getVisibility() != View.VISIBLE) return null;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                View c = g.getChildAt(i);
+                float cx = x + g.getScrollX() - c.getLeft() - c.getTranslationX(), cy = y + g.getScrollY() - c.getTop() - c.getTranslationY();
+                if (cx >= 0 && cy >= 0 && cx < c.getWidth() && cy < c.getHeight()) {
+                    View r = clickableAt(c, cx, cy);
+                    if (r != null) return r;
+                }
+            }
+        }
+        return v.isClickable() && v.isEnabled() ? v : null;
+    }
+
+    View clickableAtWindow(float wx, float wy) {
+        if (host == null) return null;
+        host.getLocationInWindow(hostLoc);
+        View top = boot != null ? boot : slot;
+        return clickableAt(top, wx - hostLoc[0] - top.getLeft(), wy - hostLoc[1] - top.getTop());
+    }
+
+    void pointerAt(float wx, float wy, boolean pressed) {
+        if (host == null) return;
+        host.getLocationInWindow(hostLoc);
+        float x = wx - hostLoc[0], y = wy - hostLoc[1];
+        View v = clickableAtWindow(wx, wy);
+        if (v != hoverView) { if (v != null && !pressed) sfx.play("hover"); hoverView = v; }
+        cursor.move(x, y, v != null);
+        appBg.px = x; appBg.py = y;
+        Glass.lightAt(wx, wy);
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        try {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_HOVER_MOVE || a == MotionEvent.ACTION_HOVER_ENTER) { pointerAt(e.getX(), e.getY(), false); }
+            else if (a == MotionEvent.ACTION_HOVER_EXIT) { cursor.exit(); hoverView = null; appBg.px = -1; }
+        } catch (Throwable ignored) {}
+        return super.dispatchGenericMotionEvent(e);
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        int a = e.getActionMasked();
+        try {
+            if (a == MotionEvent.ACTION_DOWN) {
+                downX = e.getX(); downY = e.getY(); downMoved = false;
+                pointerAt(e.getX(), e.getY(), true);
+                host.getLocationInWindow(hostLoc);
+                cursor.press(e.getX() - hostLoc[0], e.getY() - hostLoc[1]);
+            } else if (a == MotionEvent.ACTION_MOVE) {
+                if (Math.hypot(e.getX() - downX, e.getY() - downY) > dp(10)) downMoved = true;
+                pointerAt(e.getX(), e.getY(), true);
+            }
+        } catch (Throwable ignored) {}
+        boolean r = super.dispatchTouchEvent(e);
+        if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+            cursor.release();
+            if (a == MotionEvent.ACTION_UP && !downMoved && clickableAtWindow(e.getX(), e.getY()) != null)
+                ui.post(() -> { if (!sfx.playedWithin(80)) sfx.play("click"); });   // after performClick, so a widget's own sound wins
+        }
+        return r;
+    }
+
+    // ================================================================ Customize tab
+    void styleChanged(boolean rebuild) {
+        appLookChanged(false);
+        syncQuestPointer();
+        configureSfx(false);
+        if (rebuild) rebuild(); else applyHostStyle();
+    }
+
+    View sChoice(String label, String key, String[] vals, String[] labels, String cur, boolean rebuild) {
+        return row(label, combo(labels, AppStyle.index(vals, cur), i -> { st.put(key, vals[i]); styleChanged(rebuild); }));
+    }
+
+    View sBool(String label, String key, boolean cur, String desc, boolean rebuild) {
+        return row(label, checkbox(cur, desc, v -> { st.put(key, v); if (rebuild) ui.postDelayed(() -> styleChanged(true), mt(200)); else styleChanged(false); }));
+    }
+
+    /** rebuildOnRelease: the value changes layout, so the ui is rebuilt when the slider is let go (not mid-drag) */
+    View sSlider(String label, String key, double cur, double min, double max, int dec, boolean rebuildOnRelease) {
+        return row(label, slider(cur, min, max, dec, v -> { st.put(key, v); if (!rebuildOnRelease) styleChanged(false); else appLookChanged(false); },
+                rebuildOnRelease ? () -> styleChanged(true) : null));
+    }
+
+    View themeSwatches() {
+        LinearLayout all = vbox();
+        String cur = st.theme();
+        int perRow = 6;
+        LinearLayout r = null;
+        for (int i = 0; i < AppStyle.THEMES.length; i++) {
+            if (i % perRow == 0) { r = new LinearLayout(this); r.setOrientation(LinearLayout.HORIZONTAL); all.addView(r, lp(-1, -2, 0)); }
+            final String id = AppStyle.THEMES[i];
+            boolean on = id.equals(cur);
+            LinearLayout chip = vbox();
+            chip.setGravity(Gravity.CENTER_HORIZONTAL);
+            chip.setPadding(dp(6), dp(10), dp(6), dp(8));
+            int[] sw = st.swatch(this, look, globalCfg, id);
+            // Android-wallpaper-style swatch: primary top half, secondaryContainer + tertiary quarters, on the surface
+            View dot = new View(this) {
+                final Paint pp = new Paint(Paint.ANTI_ALIAS_FLAG);
+                @Override protected void onDraw(Canvas c) {
+                    float w = getWidth(), h = getHeight(), rad = Math.min(w, h) / 2 - dp(3), cx = w / 2, cy = h / 2;
+                    pp.setColor(sw[3]); c.drawCircle(cx, cy, rad, pp);
+                    float r2 = rad * 0.78f;
+                    pp.setColor(sw[0]); c.drawArc(cx - r2, cy - r2, cx + r2, cy + r2, 180, 180, true, pp);
+                    pp.setColor(sw[1]); c.drawArc(cx - r2, cy - r2, cx + r2, cy + r2, 90, 90, true, pp);
+                    pp.setColor(sw[2]); c.drawArc(cx - r2, cy - r2, cx + r2, cy + r2, 0, 90, true, pp);
+                    if (id.equals("menu")) { pp.setColor(sw[3]); c.drawCircle(cx, cy, rad * 0.3f, pp); pp.setColor(sw[0]); c.drawCircle(cx, cy, rad * 0.16f, pp); }
+                    if (on) { pp.setStyle(Paint.Style.STROKE); pp.setStrokeWidth(dp(2.5f)); pp.setColor(m3("primary")); c.drawCircle(cx, cy, rad + dp(1.5f), pp); pp.setStyle(Paint.Style.FILL); }
+                }
+            };
+            chip.addView(dot, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            TextView lb = text(AppStyle.THEME_LABELS[i], 12, on ? m3("onSurface") : m3("onSurfaceVariant"));
+            lb.setGravity(Gravity.CENTER);
+            lb.setSingleLine(true);
+            lb.setPadding(0, dp(4), 0, 0);
+            chip.addView(lb, lp(-1, -2, 0));
+            chip.setBackground(ripple(rr(on ? m3("secondaryContainer") : 0, 14), m3("onSurface")));
+            chip.setOnClickListener(v -> { st.put("appTheme", id); sfx.play("on"); styleChanged(true); });
+            pressMotion(chip);
+            r.addView(chip, lpm(0, -2, 1, 3));
+        }
+        if (r != null) for (int k = AppStyle.THEMES.length % perRow; k > 0 && k < perRow; k++) r.addView(new View(this), lpm(0, 1, 1, 3));
+        return all;
+    }
+
+    View customizeTab() {
+        LinearLayout d = vbox();
+        TextView intro = text("How this app looks, moves and sounds. Saved right away, only on this headset (the in-game menu has its own look on the Menu Look tab).", 13, m3("onSurfaceVariant"));
+        intro.setPadding(dp(4), dp(4), 0, dp(4));
+        d.addView(intro);
+
+        d.addView(section("Style"));
+        d.addView(sChoice("Design", "design", AppStyle.DESIGNS, AppStyle.DESIGN_LABELS, st.design(), true));
+        if (st.glass()) {
+            d.addView(sSlider("Frost", "glassBlur", st.glassBlur(), 0, 1, 2, false));
+            d.addView(sSlider("Refraction", "glassRefraction", st.glassRefraction(), 0, 1, 2, false));
+            d.addView(sSlider("Depth", "glassDepth", st.glassDepth(), 0, 1, 2, false));
+            d.addView(sSlider("Dispersion", "glassDispersion", st.glassDispersion(), 0, 1, 2, false));
+            d.addView(sSlider("Light angle", "glassLightAngle", st.glassLightAngle(), 0, 360, 0, false));
+            d.addView(sSlider("Light intensity", "glassLight", st.glassLight(), 0, 1, 2, false));
+            d.addView(sSlider("Glass tint", "glassTint", st.glassTint(), 0, 1, 2, true));
+        }
+
+        d.addView(section("Colors"));
+        TextView ci = text("Follow menu uses the in-game menu's theme (Menu Look tab), so both always match. Pick a color to pin this app to it.", 13, m3("onSurfaceVariant"));
+        ci.setPadding(dp(4), 0, 0, dp(4));
+        d.addView(ci);
+        d.addView(themeSwatches());
+        if (st.theme().equals("materialyou")) {
+            d.addView(sSlider("Hue", "hue", st.hue(), 0, 359, 0, true));
+            d.addView(sSlider("Colorfulness", "chroma", st.chroma(), 0, 110, 0, true));
+        }
+        d.addView(sChoice("Mode", "mode", AppStyle.MODES, AppStyle.MODE_LABELS, st.mode(), true));
+
+        d.addView(section("Layout"));
+        d.addView(sChoice("Navigation", "nav", AppStyle.NAV, AppStyle.NAV_LABELS, st.nav(), true));
+        d.addView(sBool("Tab labels", "navLabels", st.navLabels(), "names under the tab icons", true));
+        d.addView(sSlider("UI size", "uiScale", st.uiScale(), 0.7, 1.5, 2, true));
+        d.addView(sSlider("Corner roundness", "corners", st.corners(), 0, 2.5, 2, true));
+        d.addView(sSlider("Spacing", "density", st.density(), 0.6, 1.6, 2, true));
+        d.addView(sBool("Switch icons", "swIcons", st.swIcons(), "check / cross inside the switch thumb", true));
+        d.addView(sChoice("Font", "font", AppStyle.FONTS, AppStyle.FONT_LABELS, st.font(), true));
+
+        d.addView(section("Background"));
+        d.addView(sChoice("App background", "appBg", AppStyle.BGS, AppStyle.BG_LABELS, st.bg(), true));
+        d.addView(sSlider("Strength", "bgStrength", st.bgStrength(), 0, 1, 2, false));
+        d.addView(sSlider("Speed", "bgSpeed", st.bgSpeed(), 0.1, 3, 2, false));
+        d.addView(sBool("Animate", "animate", st.bgAnimate(), "off = still picture (less GPU)", false));
+        d.addView(sBool("Follow pointer", "bgFollow", st.bgFollow(), "the background leans toward the cursor", false));
+
+        d.addView(section("Motion"));
+        d.addView(sBool("Animations", "motion", st.motion(), "tab transitions, button press / hover, popups", true));
+        d.addView(sSlider("Animation speed", "motionSpeed", st.motionSpeed(), 0.3, 3, 2, false));
+        d.addView(sSlider("Bounce", "bounce", st.bounce(), 0, 1, 2, true));
+
+        d.addView(section("Sounds"));
+        d.addView(sBool("UI sounds", "sfx", st.sfx(), "clicks, tab switches, toggles, job done / failed", false));
+        d.addView(sChoice("Sound pack", "sfxPack", AppStyle.PACKS, AppStyle.PACK_LABELS, st.sfxPack(), false));
+        d.addView(sSlider("Volume", "sfxVol", st.sfxVol(), 0, 1, 2, false));
+        d.addView(sBool("Hover ticks", "sfxHover", st.sfxHover(), "soft tick when the pointer moves onto a button", false));
+        LinearLayout test = null;
+        for (int i = 0; i < UiSfx.NAMES.length; i++) {
+            if (i % 5 == 0) { test = new LinearLayout(this); test.setOrientation(LinearLayout.HORIZONTAL); d.addView(test, lp(-1, -2, 0)); }
+            String n = UiSfx.NAMES[i];
+            TextView b = outlinedButton(n, v -> ui.postDelayed(() -> { if (n.equals("tab")) sfx.tab((int) (System.currentTimeMillis() / 700 % 10)); else sfx.play(n); }, 90), false);
+            test.addView(b, lpm(0, -2, 1, 3));
+        }
+
+        d.addView(section("Cursor"));
+        d.addView(sChoice("Cursor", "cursor", AppStyle.CURSORS, AppStyle.CURSOR_LABELS, st.cursor(), false));
+        d.addView(sSlider("Cursor size", "cursorSize", st.cursorSize(), 8, 48, 0, false));
+        d.addView(sChoice("Cursor color", "cursorColor", AppStyle.CURSOR_COLORS, AppStyle.CURSOR_COLOR_LABELS, st.cursorColor(), false));
+        d.addView(sBool("Trail", "cursorTrail", st.cursorTrail(), "fading dots behind the cursor", false));
+
+        d.addView(sBool("Hide Quest pointer" + (rootOk ? "" : " (needs root)"), "hidePointer", st.hidePointer(), "hides the Quest's own dot over this app only (a small agent in the system shell), so just your cursor shows", false));
+
+        d.addView(section("Boot screen"));
+        d.addView(sChoice("Boot animation", "boot", AppStyle.BOOTS, AppStyle.BOOT_LABELS, st.boot(), false));
+        d.addView(row("Preview", withIcon(button("Play boot screen", false, v -> { showBoot(true); ui.postDelayed(this::bootReady, 400); }, false), "play")));
+
+        d.addView(section("Share / reset"));
+        LinearLayout sr = hbox();
+        sr.addView(withIcon(button("Copy style code", true, v -> copyText("rmhloader style", "vrstyle:" + android.util.Base64.encodeToString(appLook.root.toString().getBytes(), android.util.Base64.NO_WRAP)), false), "upload"), lpm(0, -2, 1, 3));
+        sr.addView(withIcon(button("Paste style code", false, v -> pasteStyle(), false), "download"), lpm(0, -2, 1, 3));
+        sr.addView(dangerButton("Reset all", v -> {
+            JSONObject o = appLook.root;
+            for (String k : new String[]{"appTheme", "mode", "hue", "chroma", "design", "glassBlur", "glassTint", "glassRefraction", "glassDepth", "glassDispersion", "glassLightAngle", "glassLight", "bounce", "density", "swIcons", "bgFollow", "nav", "navLabels", "uiScale", "corners", "font", "appBg", "bgStrength", "bgSpeed", "animate",
+                    "motion", "motionSpeed", "sfx", "sfxVol", "sfxPack", "sfxHover", "cursor", "cursorSize", "cursorColor", "cursorTrail", "hidePointer", "boot"}) o.remove(k);
+            log("app style reset to defaults");
+            styleChanged(true);
+        }), lpm(0, -2, 0.8f, 3));
+        d.addView(sr);
+        return d;
+    }
+
+    void pasteStyle() {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            CharSequence t = cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0 ? cm.getPrimaryClip().getItemAt(0).coerceToText(this) : null;
+            String s = t == null ? "" : t.toString().trim();
+            if (!s.startsWith("vrstyle:")) { log("clipboard has no style code (it starts with vrstyle:)"); sfx.play("error"); return; }
+            JSONObject in = new JSONObject(new String(android.util.Base64.decode(s.substring(8), android.util.Base64.DEFAULT), "UTF-8"));
+            java.util.Iterator<String> it = in.keys();
+            int n = 0;
+            while (it.hasNext()) { String k = it.next(); if (k.equals("menu")) continue; appLook.root.put(k, in.get(k)); n++; }
+            log("style pasted (" + n + " settings)");
+            sfx.play("success");
+            styleChanged(true);
+        } catch (Exception e) { log("couldn't read that style code: " + e.getMessage()); sfx.play("error"); }
+    }
+
+    // ================================================================ Tools tab
+    Map<String, String> props;            // getprop values the Tools tab shows, null = not loaded yet
+    String toolOut = "", toolCmd = "";
+    String adbInfo = "", selinux = "?", storageInfo = "", batteryInfo = "", backupInfo = "";
+    boolean updatesBlocked;
+
+    // Meta's capture settings: the built-in recorder / casting read them when a recording starts
+    static final String[][] CAPTURE = {
+            {"debug.oculus.capture.width", "Recording size", "Default|1024x1024|1280x720|1920x1080|1600x1600|2560x1440"},
+            {"debug.oculus.capture.fps", "Recording FPS", "Default|24|30|60"},
+            {"debug.oculus.capture.bitrate", "Recording bitrate (bit/s)", "Default|5000000|10000000|20000000|40000000"},
+            {"debug.oculus.fullRateCapture", "Full-rate capture", "Default|0|1"},
+    };
+
+    static final String[][] PERF = {
+            {"debug.oculus.refreshRate", "Refresh rate", "Default|72|80|90|120"},
+            {"debug.oculus.cpuLevel", "CPU level", "Default|0|1|2|3|4|5"},
+            {"debug.oculus.gpuLevel", "GPU level", "Default|0|1|2|3|4|5"},
+            {"debug.oculus.textureWidth", "Render resolution (per eye)", "Default|1024|1440|1680|1832|2016|2208|2448|2752|3072"},
+            {"debug.oculus.foveation.level", "Fixed foveation", "Default|0|1|2|3|4"},
+    };
+
+    void loadTools() {
+        toolsExec.execute(() -> {
+            Map<String, String> m = new java.util.HashMap<>();
+            StringBuilder q = new StringBuilder();
+            for (String[][] arr : new String[][][]{PERF, CAPTURE}) for (String[] p : arr) q.append("echo \"").append(p[0]).append("=$(getprop ").append(p[0]).append(")\"\n");
+            q.append("echo \"debug.oculus.capture.height=$(getprop debug.oculus.capture.height)\"\n");
+            q.append("dumpsys battery | grep -E '^ *(level|temperature|status|AC powered|USB powered):' | sed 's/^ *//; s/: /=/'\n");
+            q.append("echo \"updater=$(pm list packages -d 2>/dev/null | grep -c 'package:com.oculus.updater$')\"\n");
+            q.append("echo \"uptime=$(uptime -p 2>/dev/null || uptime)\"\n");
+            q.append("echo \"adbport=$(getprop service.adb.tcp.port)\"\n");
+            q.append("echo \"ip=$(ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)\"\n");
+            q.append("echo \"selinux=$(getenforce)\"\n");
+            Root.Result r = Root.sh(q.toString());
+            for (String l : r.out.split("\n")) { int i = l.indexOf('='); if (i > 0) m.put(l.substring(0, i).trim(), l.substring(i + 1).trim()); }
+            String port = m.getOrDefault("adbport", ""), ip = m.getOrDefault("ip", "");
+            String ai = port.isEmpty() || port.equals("-1") || port.equals("0") ? "off" : "on, " + (ip.isEmpty() ? "no wifi ip" : ip) + ":" + port;
+            Root.Result du = Root.sh("cd " + Root.q(Paths.ROOT.getPath()) + " && du -sh .sound_cache logs agents bridges plugins sounds captures backups apks 2>/dev/null"
+                    + "\ndf -h /sdcard | tail -1 | awk '{print \"free: \" $4 \" of \" $2}'");
+            String lvl = m.getOrDefault("level", "?"), st = m.getOrDefault("status", "");
+            String tmp = m.getOrDefault("temperature", "");
+            try { tmp = String.format(Locale.US, "%.1f°C", Integer.parseInt(tmp) / 10f); } catch (Exception e) { tmp = "?"; }
+            boolean chg = st.equals("2") || "true".equals(m.get("AC powered")) || "true".equals(m.get("USB powered"));
+            String bi = lvl + "%" + (chg ? " charging" : "") + ", " + tmp + ", " + m.getOrDefault("uptime", "");
+            String bk = "";
+            if (sel != null) bk = Root.sh("ls -1 " + Root.q(new File(Paths.ROOT, "backups/" + sel.ai.packageName).getPath()) + " 2>/dev/null | tail -1").out.trim();
+            String fbk = bk;
+            ui.post(() -> {
+                props = m; adbInfo = ai; selinux = m.getOrDefault("selinux", "?");
+                storageInfo = du.out.replace("\t", "  "); batteryInfo = bi; backupInfo = fbk;
+                updatesBlocked = !m.getOrDefault("updater", "0").equals("0");
+                if (tab == TAB_TOOLS) rebuild();
+            });
+        });
+    }
+
+    void tool(String what, String script) { tool(what, script, true); }
+
+    /** run a root script from the Tools tab, show its output, reload the values */
+    void tool(String what, String script, boolean reload) {
+        if (!rootOk) { log(what + " needs root"); sfx.play("error"); return; }
+        log("── tools: " + what);
+        progress(-1);
+        toolsExec.execute(() -> {
+            Root.Result r = Root.sh(script);
+            String out = r.out.isEmpty() ? "(no output, exit " + r.code + ")" : r.out;
+            if (out.length() > 20000) out = out.substring(out.length() - 20000);
+            String fo = out;
+            ui.post(() -> {
+                progress(Float.NaN);
+                toolOut = "$ " + what + "\n" + fo;
+                sfx.play(r.ok() ? "success" : "error");
+                log(what + (r.ok() ? ": done" : ": failed (exit " + r.code + ")"));
+                if (reload) loadTools(); else if (tab == TAB_TOOLS) rebuild();
+            });
+        });
+    }
+
+    void confirm(String title, String msg, String ok, Runnable go) {
+        new M3Dialog().title(title).message(msg)
+                .positive(ok, (dl, w) -> go.run()).negative("Cancel", null).show();
+    }
+
+    // ================================================================ M3 type scale
+    /** role -> {size sp, weight (0 regular, 1 medium, 2 emphasized), letter spacing em} */
+    static final Map<String, float[]> TYPE = new java.util.HashMap<>();
+    static {
+        Object[][] t = {{"headlineLarge", 32, 2, -0.01f}, {"headlineMedium", 28, 2, 0}, {"headlineSmall", 24, 0, 0}, {"titleLarge", 22, 0, 0},
+                {"titleMedium", 16, 1, 0.01f}, {"titleSmall", 14, 1, 0.007f}, {"bodyLarge", 16, 0, 0.03f}, {"bodyMedium", 14, 0, 0.018f},
+                {"bodySmall", 12, 0, 0.03f}, {"labelLarge", 14, 1, 0.007f}, {"labelMedium", 12, 1, 0.04f}};
+        for (Object[] r : t) TYPE.put((String) r[0], new float[]{((Number) r[1]).floatValue(), ((Number) r[2]).floatValue(), ((Number) r[3]).floatValue()});
+    }
+
+    TextView type(CharSequence s, String role, int color) {
+        float[] r = TYPE.get(role);
+        TextView t = text(s, r[0], color);
+        if (r[1] == 1) t.setTypeface(medium()); else if (r[1] == 2) t.setTypeface(st.emphasized());
+        t.setLetterSpacing(r[2]);
+        return t;
+    }
+
+    // ================================================================ popups with their own cursor
+    /**
+     * dialogs and popups are separate windows: the main window's cursor can't draw there and gets no hover events.
+     * This wraps a popup's content with its own CursorView and feeds it from the popup's events
+     */
+    final class CursorFrame extends FrameLayout {
+        final CursorView cur = new CursorView(MainActivity.this);
+        final View content;
+        View hov;
+
+        CursorFrame(View content) { this(content, new FrameLayout.LayoutParams(-1, -1)); }
+        CursorFrame(View content, FrameLayout.LayoutParams lp) {
+            super(MainActivity.this);
+            this.content = content;
+            addView(content, lp);
+            addView(cur, new FrameLayout.LayoutParams(-1, -1));
+            styleCursor(cur);
+        }
+
+        void at(float x, float y, boolean pressed) {
+            View v = clickableAt(content, x - content.getLeft() - content.getTranslationX(), y - content.getTop() - content.getTranslationY());
+            if (v != hov) { if (v != null && !pressed) sfx.play("hover"); hov = v; }
+            cur.move(x, y, v != null);
+            int[] l = new int[2];
+            getLocationInWindow(l);
+            Glass.lightAt(x + l[0], y + l[1]);
+        }
+
+        @Override public boolean dispatchHoverEvent(MotionEvent e) {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_HOVER_EXIT) { cur.exit(); hov = null; } else at(e.getX(), e.getY(), false);
+            return super.dispatchHoverEvent(e);
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent e) {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) { at(e.getX(), e.getY(), true); cur.press(e.getX(), e.getY()); }
+            else if (a == MotionEvent.ACTION_MOVE) at(e.getX(), e.getY(), true);
+            else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) cur.release();
+            return super.dispatchTouchEvent(e);
+        }
+    }
+
+    /** a dialog whose window covers the whole app (so the cursor works around the card too), card centered, tap outside cancels */
+    class OverlayDialog extends android.app.Dialog {
+        View cardView;
+        CursorFrame frame;
+
+        OverlayDialog() { super(MainActivity.this); requestWindowFeature(android.view.Window.FEATURE_NO_TITLE); }
+
+        void setCard(View c, int w, int h) {
+            cardView = c;
+            FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
+            p.setMargins(dp(24), dp(24), dp(24), dp(24));
+            frame = new CursorFrame(c, p);
+            setContentView(frame);
+            android.view.Window win = getWindow();
+            if (win != null) { win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); win.setLayout(-1, -1); win.setDimAmount(0.5f); }
+        }
+
+        void size(int w, int h) {
+            ViewGroup.LayoutParams p = cardView.getLayoutParams();
+            p.width = w; p.height = h;
+            cardView.setLayoutParams(p);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN && cardView != null) {
+                int[] l = new int[2];
+                cardView.getLocationInWindow(l);
+                if (e.getX() < l[0] || e.getY() < l[1] || e.getX() > l[0] + cardView.getWidth() || e.getY() > l[1] + cardView.getHeight()) { cancel(); return true; }
+            }
+            return super.onTouchEvent(e);
+        }
+    }
+
+    // ================================================================ M3 dialog
+    /**
+     * replaces AlertDialog (Horizon draws it grey and square): surfaceContainerHigh card, 28dp corners, headline, body,
+     * content, buttons on the right (confirm filled, Delete in error colors, the rest text buttons). Chains like AlertDialog.Builder
+     */
+    final class M3Dialog extends OverlayDialog {
+        final LinearLayout card = vbox(), headBox = vbox(), msgBox = vbox(), contentBox = vbox(), buttons = new LinearLayout(MainActivity.this);
+        View pos, neg, neu;
+
+        M3Dialog() {
+            if (st.glass()) pane(card, 28); else card.setBackground(rr(m3("surfaceContainerHigh"), 28));
+            card.setPadding(dp(24), dp(24), dp(24), dp(18));
+            card.setElevation(dp(6));
+            card.addView(headBox);
+            card.addView(msgBox);
+            card.addView(contentBox, lp(-1, -2, 1));
+            buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            card.addView(buttons, lpGap(-1, -2, 0, 0, dp(20), 0, 0));
+            setCard(card, dp(640), -2);
+        }
+
+        M3Dialog title(CharSequence t) {
+            headBox.removeAllViews();
+            TextView h = type(t, "headlineSmall", m3("onSurface"));
+            h.setPadding(0, 0, 0, dp(16));
+            headBox.addView(h);
+            return this;
+        }
+        M3Dialog message(CharSequence t) {
+            msgBox.removeAllViews();
+            TextView m = type(t, "bodyMedium", m3("onSurfaceVariant"));
+            m.setLineSpacing(dp(2), 1f);
+            m.setTextIsSelectable(true);
+            m.setPadding(0, 0, 0, dp(8));
+            msgBox.addView(m);
+            return this;
+        }
+        M3Dialog view(View v) { contentBox.removeAllViews(); contentBox.addView(v, lp(-1, -2, 1)); return this; }
+
+        /** checkbox list (AlertDialog.setMultiChoiceItems) */
+        M3Dialog multiChoice(String[] labels, boolean[] on, android.content.DialogInterface.OnMultiChoiceClickListener l) {
+            LinearLayout list = vbox();
+            for (int i = 0; i < labels.length; i++) {
+                final int k = i;
+                list.addView(checkbox(on[k], labels[k], v -> { on[k] = v; l.onClick(this, k, v); }), lpGap(-1, -2, 0, 0, dp(2), 0, dp(2)));
+            }
+            ScrollView sv = new ScrollView(MainActivity.this);
+            sv.addView(list);
+            LinearLayout.LayoutParams p = lp(-1, -2, 1);
+            contentBox.removeAllViews();
+            contentBox.addView(sv, p);
+            size(dp(760), Math.min(dp(720), dp(200) + labels.length * dp(52)));
+            return this;
+        }
+
+        TextView dlgButton(String label, android.content.DialogInterface.OnClickListener l, int which, boolean confirm) {
+            View.OnClickListener go = v -> { if (l != null) l.onClick(this, which); dismiss(); };
+            if (confirm && (label.equals("Delete") || label.equals("Remove"))) return dangerButton(label, go);
+            if (confirm) return button(label, true, go, false);
+            TextView b = button(label, false, go, false);
+            b.setBackground(ripple(rr(0, 22), m3("primary")));
+            b.setTextColor(m3("primary"));
+            return b;
+        }
+        M3Dialog positive(String label, android.content.DialogInterface.OnClickListener l) { pos = dlgButton(label, l, BUTTON_POSITIVE, true); return this; }
+        M3Dialog negative(String label, android.content.DialogInterface.OnClickListener l) { neg = dlgButton(label, l, BUTTON_NEGATIVE, false); return this; }
+        M3Dialog neutral(String label, android.content.DialogInterface.OnClickListener l) { neu = dlgButton(label, l, BUTTON_NEUTRAL, false); return this; }
+
+        @Override public void show() {
+            buttons.removeAllViews();
+            if (neu != null) { buttons.addView(neu); buttons.addView(new View(MainActivity.this), lp(0, 1, 1)); }
+            if (neg != null) buttons.addView(neg, lpGap(-2, -2, 0, dp(8), 0, 0, 0));
+            if (pos != null) buttons.addView(pos, lpGap(-2, -2, 0, dp(8), 0, 0, 0));
+            super.show();
+            sfx.play("open");
+            if (st.motion()) {
+                card.setAlpha(0f); card.setScaleX(0.88f); card.setScaleY(0.88f); card.setTranslationY(dp(24));
+                card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0).setDuration(mt(420)).setInterpolator(spring()).start();
+            }
+        }
+    }
+
+    // ================================================================ M3 snackbar
+    View snackView;
+
+    /** M3 snackbar at the bottom (inverse colors), optional action; ui thread or not */
+    void snack(String msg, String action, Runnable act) {
+        ui.post(() -> {
+            if (host == null) return;
+            if (snackView != null) host.removeView(snackView);
+            LinearLayout b = new LinearLayout(this);
+            b.setGravity(Gravity.CENTER_VERTICAL);
+            b.setBackground(rr(m3("inverseSurface"), 14));
+            b.setElevation(dp(8));
+            b.setPadding(dp(20), dp(8), dp(8), dp(8));
+            b.setMinimumWidth(dp(360));
+            b.setMinimumHeight(dp(56));
+            TextView t = type(msg, "bodyMedium", m3("inverseOnSurface"));
+            t.setMaxWidth(dp(620));
+            b.addView(t, lpGap(0, -2, 1, 0, 0, dp(12), 0));
+            if (action != null) {
+                TextView a = type(action, "labelLarge", m3("inversePrimary"));
+                a.setPadding(dp(14), dp(10), dp(14), dp(10));
+                a.setBackground(ripple(rr(0, 20), m3("inversePrimary")));
+                a.setOnClickListener(v -> { hideSnack(b); if (act != null) act.run(); });
+                b.addView(a);
+            }
+            FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            p.bottomMargin = dp(28);
+            host.addView(b, cursor != null ? host.indexOfChild(cursor) : host.getChildCount(), p);
+            snackView = b;
+            b.setAlpha(0f); b.setTranslationY(dp(40)); b.setScaleX(0.92f);
+            b.animate().alpha(1f).translationY(0).scaleX(1f).setDuration(mt(380)).setInterpolator(spring()).start();
+            sfx.play(action != null ? "notify" : "select");
+            ui.postDelayed(() -> hideSnack(b), action != null ? 7000 : 4000);
+        });
+    }
+
+    void hideSnack(View b) {
+        if (b.getParent() == null) return;
+        b.animate().alpha(0f).translationY(dp(30)).setDuration(mt(220)).withEndAction(() -> { if (host != null) host.removeView(b); if (snackView == b) snackView = null; }).start();
+    }
+
+    // ================================================================ M3 Expressive split button + menu
+    /** filled split button: the main action, and a chevron that opens an M3 menu of related actions */
+    View splitButton(String label, String iconName, View.OnClickListener main, String[] items, String[] icons, Runnable[] acts) {
+        LinearLayout g = new LinearLayout(this);
+        g.setGravity(Gravity.CENTER_VERTICAL);
+        float big = dp(22), small = dp(5);
+        TextView m = withIcon(button(label, true, main, true), iconName);
+        if (!st.glass()) m.setBackground(ripple(corners(m3("primary"), big, small), m3("onPrimary")));
+        g.addView(m, lp(0, -2, 1));
+        if (items != null && items.length > 0) {
+            TextView more = button("", true, null, true);
+            more.setCompoundDrawablesRelative(icon("expand", m3("onPrimary"), 22), null, null, null);
+            more.setPadding(dp(14), dp(10), dp(14), dp(10));
+            if (!st.glass()) more.setBackground(ripple(corners(m3("primary"), small, big), m3("onPrimary")));
+            more.setOnClickListener(v -> { sfx.play("open"); popupMenu(v, items, icons, acts); v.animate().rotation(180).setDuration(mt(300)).setInterpolator(spring()).start(); });
+            g.addView(more, lpGap(-2, -2, 0, dp(2), 0, 0, 0));
+        }
+        return g;
+    }
+
+    /** a pill with different left / right corner radii */
+    GradientDrawable corners(int color, float left, float right) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadii(new float[]{left, left, right, right, right, right, left, left});
+        return d;
+    }
+
+    /** M3 menu under the anchor: surfaceContainer, 16dp corners, icon + label rows */
+    void popupMenu(View anchor, String[] items, String[] icons, Runnable[] acts) {
+        LinearLayout list = vbox();
+        list.setBackground(rr(m3("surfaceContainer"), 16));
+        list.setElevation(dp(6));
+        list.setPadding(dp(4), dp(8), dp(4), dp(8));
+        android.widget.PopupWindow pw = new android.widget.PopupWindow(new CursorFrame(list), dp(260), -2, true);
+        for (int i = 0; i < items.length; i++) {
+            final int k = i;
+            TextView t = type(items[i], "labelLarge", m3("onSurface"));
+            t.setGravity(Gravity.CENTER_VERTICAL);
+            t.setMinHeight(dp(52));
+            t.setPadding(dp(14), 0, dp(14), 0);
+            if (icons != null && icons[i] != null) { t.setCompoundDrawablesRelative(icon(icons[i], m3("onSurfaceVariant"), 22), null, null, null); t.setCompoundDrawablePadding(dp(14)); }
+            t.setBackground(ripple(rr(0, 12), m3("onSurface")));
+            t.setOnClickListener(v -> { pw.dismiss(); sfx.play("select"); acts[k].run(); });
+            list.addView(t, lp(-1, -2, 0));
+        }
+        pw.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        pw.setElevation(dp(6));
+        pw.setOnDismissListener(() -> anchor.animate().rotation(0).setDuration(mt(300)).setInterpolator(spring()).start());
+        pw.showAsDropDown(anchor, -dp(260) + anchor.getWidth(), dp(6));
+        if (st.motion()) { list.setAlpha(0f); list.setScaleY(0.8f); list.setPivotY(0); list.animate().alpha(1f).scaleY(1f).setDuration(mt(320)).setInterpolator(spring()).start(); }
+    }
+
+    /** a getprop combo row; "WxH" options set the matching width + height props */
+    View propRow(String[] p) {
+        String[] opts = p[2].split("\\|");
+        String cur = props.getOrDefault(p[0], "");
+        if (p[0].endsWith(".width") && p[2].contains("x") && !cur.isEmpty()) cur += "x" + props.getOrDefault(p[0].replace(".width", ".height"), "");
+        int idx = 0;
+        for (int i = 1; i < opts.length; i++) if (opts[i].equals(cur)) idx = i;
+        String[] labels = opts.clone();
+        if (idx == 0 && !cur.isEmpty()) labels[0] = "Custom (" + cur + ")";
+        return row(p[1], combo(labels, idx, i -> {
+            String hp = p[0].replace(".width", ".height");
+            String cmd;
+            if (opts[i].contains("x")) { String[] wh = opts[i].split("x"); cmd = "setprop " + p[0] + " " + wh[0] + "\nsetprop " + hp + " " + wh[1]; }
+            else {
+                String v = i == 0 ? "\"\"" : opts[i];
+                cmd = "setprop " + p[0] + " " + v;
+                if (p[0].equals("debug.oculus.textureWidth") || (i == 0 && p[2].contains("x"))) cmd += "\nsetprop " + hp + " " + v;
+            }
+            tool(p[1] + " -> " + opts[i], cmd);
+        }));
+    }
+
+    View toolsTab() {
+        LinearLayout d = vbox();
+        if (!rootOk) {
+            TextView w = text("The tools need root (Magisk). Without root there is nothing here to run.", 14, col("NotifWarn"));
+            w.setPadding(dp(4), dp(8), 0, dp(8));
+            d.addView(w);
+            return d;
+        }
+        if (props == null) { loadTools(); props = new java.util.HashMap<>(); }
+
+        d.addView(section("Performance"));
+        TextView ph = text("System properties the VR runtime reads when an app starts: relaunch the game after changing them. They reset on reboot.", 13, m3("onSurfaceVariant"));
+        ph.setPadding(dp(4), 0, 0, dp(4));
+        d.addView(ph);
+        for (String[] p : PERF) d.addView(propRow(p));
+        LinearLayout pr = hbox();
+        pr.addView(button("Reset all to default", false, v -> {
+            StringBuilder s = new StringBuilder();
+            for (String[] p : PERF) s.append("setprop ").append(p[0]).append(" \"\"\n");
+            s.append("setprop debug.oculus.textureHeight \"\"\n");
+            tool("reset performance props", s.toString());
+        }, false), lpm(0, -2, 1, 3));
+        pr.addView(button("Reload values", false, v -> loadTools(), false), lpm(0, -2, 1, 3));
+        d.addView(pr);
+
+        d.addView(section("Recording"));
+        TextView rh = text("Quality of the headset's own video recording and casting. Applies to the next recording, resets on reboot.", 13, m3("onSurfaceVariant"));
+        rh.setPadding(dp(4), 0, 0, dp(4));
+        d.addView(rh);
+        for (String[] p : CAPTURE) d.addView(propRow(p));
+
+        d.addView(section("Device"));
+        if (!batteryInfo.isEmpty()) d.addView(row("Battery", text(batteryInfo, 13, m3("onSurfaceVariant"))));
+        LinearLayout adb = hbox();
+        adb.addView(button("Enable :5555", true, v -> tool("wifi adb on", "setprop service.adb.tcp.port 5555\nstop adbd\nstart adbd"), false), lpm(0, -2, 1, 3));
+        adb.addView(button("Disable", false, v -> tool("wifi adb off", "setprop service.adb.tcp.port -1\nstop adbd\nstart adbd"), false), lpm(0, -2, 1, 3));
+        d.addView(row("Wi-Fi ADB (" + adbInfo + ")", adb));
+        LinearLayout prox = hbox();
+        prox.addView(button("Stay awake", false, v -> tool("proximity sensor off", "am broadcast -a com.oculus.vrpowermanager.prox_close"), false), lpm(0, -2, 1, 3));
+        prox.addView(button("Normal", false, v -> tool("proximity sensor on", "am broadcast -a com.oculus.vrpowermanager.automation_disable"), false), lpm(0, -2, 1, 3));
+        d.addView(row("Proximity sensor", prox));
+        LinearLayout se = hbox();
+        se.addView(button("Permissive", false, v -> tool("selinux permissive", "setenforce 0\ngetenforce"), false), lpm(0, -2, 1, 3));
+        se.addView(button("Enforcing", false, v -> tool("selinux enforcing", "setenforce 1\ngetenforce"), false), lpm(0, -2, 1, 3));
+        d.addView(row("SELinux (" + selinux + ")", se));
+        d.addView(row("Screenshot", withIcon(button("Take screenshot", false, v -> {
+            String f = new File(Paths.ROOT, "captures/shot_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".png").getPath();
+            tool("screenshot", "mkdir -p " + Root.q(new File(f).getParent()) + "\nscreencap -p " + Root.q(f) + " && ls -la " + Root.q(f), false);
+        }, false), "download")));
+        LinearLayout stay = hbox();
+        stay.addView(button("On", false, v -> tool("stay on while charging", "svc power stayon true\necho screen stays on while plugged in"), false), lpm(0, -2, 1, 3));
+        stay.addView(button("Off", false, v -> tool("stay on off", "svc power stayon false\necho normal sleep"), false), lpm(0, -2, 1, 3));
+        d.addView(row("Stay on while charging", stay));
+        LinearLayout upd = hbox();
+        upd.addView(button("Block", !updatesBlocked, v -> confirm("Block system updates?",
+                "Disables com.oculus.updater so the headset stays on this OS (keeps root working). Allow again before you want an update.",
+                "Block", () -> tool("block updates", "pm disable com.oculus.updater 2>&1")), false), lpm(0, -2, 1, 3));
+        upd.addView(button("Allow", false, v -> tool("allow updates", "pm enable com.oculus.updater 2>&1"), false), lpm(0, -2, 1, 3));
+        d.addView(row("System updates (" + (updatesBlocked ? "blocked" : "allowed") + ")", upd));
+        d.addView(row("Background apps", button("Kill background apps", false, v -> tool("kill background apps",
+                "before=$(grep MemAvailable /proc/meminfo)\nam kill-all\nsleep 1\necho \"$before\"\necho \"after: $(grep MemAvailable /proc/meminfo)\""), false)));
+        LinearLayout rb = hbox();
+        for (String[] r : new String[][]{{"Reboot", ""}, {"Recovery", "recovery"}, {"Bootloader", "bootloader"}})
+            rb.addView(dangerButton(r[0], v -> confirm(r[0] + "?", "The headset restarts" + (r[1].isEmpty() ? "." : " into " + r[1] + ". Hold power to get out if it sticks."), r[0],
+                    () -> tool("reboot " + r[1], "svc power reboot " + r[1] + " 2>/dev/null || reboot " + r[1], false))), lpm(0, -2, 1, 3));
+        d.addView(row("Restart", rb));
+
+        if (sel != null) {
+            String pkg = sel.ai.packageName;
+            d.addView(section("Selected game: " + sel.label));
+            LinearLayout gr = hbox();
+            gr.addView(dangerButton("Force stop", v -> tool("force stop " + pkg, "am force-stop " + Root.q(pkg))), lpm(0, -2, 1, 3));
+            gr.addView(button("Clear cache", false, v -> tool("clear cache " + pkg, "rm -rf /data/data/" + pkg + "/cache/* /data/data/" + pkg + "/code_cache/* /sdcard/Android/data/" + pkg + "/cache/* 2>&1; echo cleared"), false), lpm(0, -2, 1, 3));
+            gr.addView(button("Process info", false, v -> tool("process info " + pkg,
+                    "p=$(pidof " + Root.q(pkg) + ")\nif [ -z \"$p\" ]; then echo 'not running'; exit 0; fi\necho \"pid $p\"\n"
+                            + "grep -E 'VmRSS|VmHWM|Threads' /proc/$p/status\necho \"uptime $(ps -o etime= -p $p)\"\n"
+                            + "echo \"libs: $(grep -c '\\.so' /proc/$p/maps) so mappings\"\ngrep -q frida /proc/$p/maps && echo 'frida: loaded' || echo 'frida: not loaded'", false), false), lpm(0, -2, 1, 3));
+            d.addView(gr);
+            String bdir = new File(Paths.ROOT, "backups/" + pkg).getPath(), files = "/sdcard/Android/data/" + pkg;
+            LinearLayout sv = hbox();
+            // shortcut: backs up app data + Android/data/<pkg>/files only (not the obb), enough for offline saves / PlayerPrefs
+            sv.addView(button("Back up saves", true, v -> tool("back up " + pkg,
+                    "b=" + Root.q(bdir) + "/$(date +%Y%m%d_%H%M%S)\nmkdir -p \"$b\" || exit 1\n"
+                            + "tar -czf \"$b/data.tar.gz\" -C /data/data/" + pkg + " --exclude=./cache --exclude=./code_cache --exclude=./lib . || exit 1\n"
+                            + "[ -d " + files + "/files ] && tar -czf \"$b/files.tar.gz\" -C " + files + " files\n"
+                            + "du -sh \"$b\"/*"), false), lpm(0, -2, 1, 3));
+            sv.addView(button("Restore latest", false, v -> {
+                if (backupInfo.isEmpty()) { log("no backup of " + pkg + " yet"); sfx.play("error"); return; }
+                confirm("Restore " + backupInfo + "?", "Closes " + sel.label + " and replaces its local save data with that backup.", "Restore", () -> tool("restore " + pkg,
+                        "b=" + Root.q(bdir + "/" + backupInfo) + "\nd=/data/data/" + pkg + "\nu=$(stat -c %u $d) || exit 1\n"
+                                + "am force-stop " + Root.q(pkg) + "\ntar -xzf \"$b/data.tar.gz\" -C $d || exit 1\n"
+                                + "chown -R $u:$u $d\nrestorecon -RF $d 2>/dev/null\n"
+                                + "[ -f \"$b/files.tar.gz\" ] && mkdir -p " + files + " && tar -xzf \"$b/files.tar.gz\" -C " + files + "\necho restored"));
+            }, false), lpm(0, -2, 1, 3));
+            d.addView(row("Saves" + (backupInfo.isEmpty() ? "" : " (last " + backupInfo + ")"), sv));
+            LinearLayout g2 = hbox();
+            g2.addView(outlinedButton("Data size", v -> tool("data size " + pkg,
+                    "du -sh /data/data/" + pkg + " " + files + " /sdcard/Android/obb/" + pkg + " $(dirname $(pm path " + Root.q(pkg) + " | head -1 | cut -d: -f2)) 2>/dev/null", false), false), lpm(0, -2, 1, 3));
+            g2.addView(outlinedButton("Export APK", v -> tool("export apk " + pkg,
+                    "o=" + Root.q(new File(Paths.ROOT, "apks/" + pkg).getPath()) + "\nmkdir -p $o\nfor a in $(pm path " + Root.q(pkg) + " | cut -d: -f2); do cp \"$a\" $o/ || exit 1; done\nls -la $o", false), false), lpm(0, -2, 1, 3));
+            g2.addView(outlinedButton("Grant permissions", v -> tool("grant permissions " + pkg,
+                    "for p in $(dumpsys package " + Root.q(pkg) + " | sed -n '/requested permissions:/,/install permissions:/p' | grep -o 'android\\.permission\\.[A-Z_]*' | sort -u); do\n"
+                            + "pm grant " + Root.q(pkg) + " $p 2>/dev/null && echo \"granted $p\"\ndone; true", false), false), lpm(0, -2, 1, 3));
+            d.addView(g2);
+        }
+
+        d.addView(section("Storage (/sdcard/rmhloader)"));
+        if (!storageInfo.isEmpty()) {
+            TextView si = text(storageInfo, 13, m3("onSurfaceVariant"));
+            si.setTypeface(Typeface.MONOSPACE);
+            si.setPadding(dp(12), dp(4), 0, dp(4));
+            d.addView(si);
+        }
+        LinearLayout sc = hbox();
+        sc.addView(button("Clear sound cache", false, v -> tool("clear sound cache", "rm -rf " + Root.q(Paths.SOUND_CACHE.getPath()) + "/*; echo cleared (sounds convert again on the next push)"), false), lpm(0, -2, 1, 3));
+        sc.addView(button("Clear logs", false, v -> tool("clear logs", "rm -f " + Root.q(Paths.LOGS.getPath()) + "/*.log; echo cleared"), false), lpm(0, -2, 1, 3));
+        d.addView(sc);
+        LinearLayout sc2 = hbox();
+        sc2.addView(button("Clear captures", false, v -> confirm("Delete all screenshots?", "Removes everything in /sdcard/rmhloader/captures.", "Delete",
+                () -> tool("clear captures", "rm -rf " + Root.q(new File(Paths.ROOT, "captures").getPath()) + "/*; echo cleared")), false), lpm(0, -2, 1, 3));
+        sc2.addView(button("Trim app caches", false, v -> tool("trim app caches",
+                "a=$(df /data | tail -1 | awk '{print $4}')\npm trim-caches 999G\nb=$(df /data | tail -1 | awk '{print $4}')\necho \"freed $(( (b - a) / 1024 )) MB\""), false), lpm(0, -2, 1, 3));
+        d.addView(sc2);
+
+        d.addView(section("Root shell"));
+        LinearLayout sh = hbox();
+        EditText cmd = field("command (runs as root)", toolCmd, 2000);
+        cmd.setTypeface(Typeface.MONOSPACE);
+        cmd.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) { toolCmd = s.toString(); }
+        });
+        sh.addView(cmd, lp(0, -2, 1));
+        LinearLayout.LayoutParams rp = lp(-2, -2, 0);
+        rp.setMargins(dp(8), 0, 0, 0);
+        sh.addView(withIcon(button("Run", true, v -> { if (!toolCmd.trim().isEmpty()) tool(toolCmd.trim(), toolCmd, false); }, false), "play"), rp);
+        d.addView(sh);
+        String[][] qs = {{"oculus props", "getprop | grep -i oculus"}, {"battery", "dumpsys battery"}, {"storage", "df -h /sdcard /data"}, {"top", "top -b -n 1 | head -25"},
+                {"temps", "for z in /sys/class/thermal/thermal_zone*; do echo \"$(cat $z/type): $(( $(cat $z/temp) / 1000 ))C\"; done 2>/dev/null"},
+                {"memory", "head -5 /proc/meminfo"}, {"wifi", "dumpsys wifi | grep -m1 mWifiInfo; ip -4 addr show wlan0 | grep inet"},
+                {"running apps", "dumpsys activity recents | grep -E 'realActivity|baseIntent' | grep -o '[a-z0-9_.]*\\.[A-Za-z0-9_]*/' | sort -u | tr -d /"}};
+        for (int r = 0; r < qs.length; r += 4) {
+            LinearLayout quick = hbox();
+            for (int i = r; i < Math.min(qs.length, r + 4); i++) { String[] q = qs[i]; quick.addView(outlinedButton(q[0], v -> tool(q[1], q[1], false), false), lpm(0, -2, 1, 3)); }
+            LinearLayout.LayoutParams qp = lp(-1, -2, 0);
+            qp.setMargins(0, dp(6), 0, 0);
+            d.addView(quick, qp);
+        }
+        TextView out = terminal(d, "output", 12);
+        out.setText(toolOut.isEmpty() ? "run something above" : toolOut);
+        out.setTextIsSelectable(true);
+        return d;
+    }
+}

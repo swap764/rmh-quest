@@ -1,11 +1,11 @@
-# Installing vrfrida
+# Installing RMH Loader
 
 > [!IMPORTANT]
-> **Rooting your headset? Install vrfrida BEFORE you root.** If you root first, vrfrida may not show up in SukiSU Nova's list.
+> **Rooting your headset? Install RMH Loader BEFORE you root.** If you root first, RMH Loader may not show up in SukiSU Nova's list.
 >
-> Already rooted and it's missing? [Reboot your headset, then root again](#vrfrida-isnt-in-the-sukisu-list).
+> Already rooted and it's missing? [Reboot your headset, then root again](#rmh-loader-isnt-in-the-sukisu-list).
 
-Only download vrfrida from the [official releases page](https://github.com/idiotthemodder/vrfrida-quest/releases/latest).
+Only download rmhloader from the [official releases page](https://github.com/swap764/rmh-quest/releases/latest).
 Reuploads can be old or changed.
 
 **Don't want to root?** Do steps 1 and 2, then go to [Without root](#without-root).
@@ -16,25 +16,25 @@ Reuploads can be old or changed.
 2. In the Meta Horizon app on your phone, open your headset's settings and turn on **Developer mode**.
 3. Connect the headset to your PC with a USB cable, put it on and allow **USB debugging**.
 
-## 2. Install vrfrida
+## 2. Install RMH Loader
 
-1. Download [vrfrida.apk](https://github.com/idiotthemodder/vrfrida-quest/releases/latest/download/vrfrida.apk) on your PC.
+1. Download [rmhloader.apk](https://github.com/swap764/rmh-quest/releases/latest/download/rmhloader.apk) on your PC.
 2. Install it one of these ways:
-   - **SideQuest:** use its button for installing an APK file from your computer, then pick `vrfrida.apk`.
-   - **adb:** run `adb install vrfrida.apk`
-3. In the headset, check that vrfrida is in your app library. Look under **Unknown Sources** if you don't see it.
+   - **SideQuest:** use its button for installing an APK file from your computer, then pick `rmhloader.apk`.
+   - **adb:** run `adb install rmhloader.apk`
+3. In the headset, check that RMH Loader is in your app library. Look under **Unknown Sources** if you don't see it.
 
 If you're going to root, don't open it yet.
 
 ## 3. Root the headset with tiramisu
 
 [tiramisu](https://github.com/justbytee/tiramisu) works on the latest Horizon OS, on Quest 2, Quest Pro, Quest 3 and Quest 3S. It's made by
-other people, not by vrfrida, and you use it at your own risk.
+other people, not by RMH Loader, and you use it at your own risk.
 
 ### Install the two apps
 
-1. Check again that vrfrida is **already installed**.
-2. Install these the same way you installed vrfrida:
+1. Check again that RMH Loader is **already installed**.
+2. Install these the same way you installed RMH Loader:
    - `tiramisu.apk` from the [tiramisu releases page](https://github.com/justbytee/tiramisu/releases/latest)
    - `LightningLauncher.apk` from the [Lightning Launcher releases page](https://github.com/threethan/LightningLauncher/releases/latest)
 
@@ -65,34 +65,34 @@ headset by itself.
 > A full restart or a dead battery removes root. Turn **Wireless debugging** back on, open tiramisu and press **Root** again. If it says
 > it isn't paired anymore, do the pairing again too.
 
-## 4. Give vrfrida root
+## 4. Give RMH Loader root
 
 1. Open **SukiSU Nova** and go to **Superuser**.
-2. Find **vrfrida** and allow it.
-3. Open **vrfrida** and press **Get started**.
+2. Find **RMH Loader** and allow it.
+3. Open **RMH Loader** and press **Get started**.
 4. On **Give it access**, Root should say **Found**. If it doesn't, press **Check again**.
 5. If **Files** isn't allowed yet, press **Allow** next to it.
 6. Pick your colors and a game, and you're done.
 
 ## 5. Open the menu in a game
 
-1. Pick a game in vrfrida and press **Launch + inject**.
+1. Pick a game in RMH Loader and press **Launch + inject**.
 2. Wait about 15 seconds after the game starts.
 3. Hold **Y** on your left controller until the menu opens.
 
-Always start the game from vrfrida. If you open it from the Quest library, the menu won't load.
+Always start the game from RMH Loader. If you open it from the Quest library, the menu won't load.
 
 Plugins for each game are in the **Store** tab.
 
 ## Without root
 
-vrfrida can put the menu into the game itself.
+RMH Loader can put the menu into the game itself.
 
 > [!WARNING]
 > The first patch uninstalls the store version of the game. Anything saved only on the headset is deleted, like offline progress
 > and settings. Things saved to your online account stay.
 
-1. Open vrfrida and press **Get started**. Root will say **Not found**, which is fine.
+1. Open RMH Loader and press **Get started**. Root will say **Not found**, which is fine.
 2. Allow **Files** and **Installing apps**.
 3. Pick a game, press **Patch + install** and accept the uninstall and install popups.
 4. Open the game, wait about 15 seconds, then hold **Y** on your left controller.
@@ -101,18 +101,18 @@ After you change plugins, or when the store updates the game, patch it again.
 
 ## Problems
 
-### vrfrida isn't in the SukiSU list
+### RMH Loader isn't in the SukiSU list
 
-This usually means vrfrida was installed after rooting.
+This usually means RMH Loader was installed after rooting.
 
-1. Leave vrfrida installed and **reboot the headset**.
+1. Leave RMH Loader installed and **reboot the headset**.
 2. The reboot removed root, so [turn on wireless debugging](#turn-on-wireless-debugging) and press **Root** in tiramisu again.
-3. Open SukiSU Nova, go to **Superuser** and allow vrfrida.
+3. Open SukiSU Nova, go to **Superuser** and allow RMH Loader.
 
 ### Root says "Not found"
 
-Check that you rooted again since the last full restart and that vrfrida is allowed in SukiSU Nova under **Superuser**. Then fully close
-vrfrida and open it again.
+Check that you rooted again since the last full restart and that RMH Loader is allowed in SukiSU Nova under **Superuser**. Then fully close
+RMH Loader and open it again.
 
 ### tiramisu doesn't pair
 
@@ -127,9 +127,9 @@ Restart the headset, turn **Wireless debugging** back on, then press **Root** ag
 
 - Start the game with **Launch + inject**, not from the Quest library.
 - Give it more time. Games with long loading screens need a higher **Menu Delay**, which is on the game's page.
-- Look at the **Logs** tab in vrfrida for errors.
+- Look at the **Logs** tab in RMH Loader for errors.
 
-### vrfrida closes right after opening
+### RMH Loader closes right after opening
 
-Install the newest release. If it still closes, [open an issue](https://github.com/idiotthemodder/vrfrida-quest/issues) with your
-headset model, Horizon OS version, vrfrida version and how you rooted.
+Install the newest release. If it still closes, [open an issue](https://github.com/swap764/rmh-quest/issues) with your
+headset model, Horizon OS version, RMH Loader version and how you rooted.

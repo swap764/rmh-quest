@@ -1,4 +1,4 @@
-// sysmic.js - vrfrida's system-wide mic soundboard (root). Injected into audioserver by the vrfrida app.
+// sysmic.js - rmhloader's system-wide mic soundboard (root). Injected into audioserver by the rmhloader app.
 // Every app that records the mic (Meta party chat, every game's voice chat, recorders) reads it through
 // audioflinger's RecordThread, which pulls each block from the HAL (StreamInHalHidl::read).
 // This adds the sound to that block before audioflinger hands it to the apps, so they all get it as your voice.
@@ -87,7 +87,7 @@ function finishIfAllDone() {
 
 // RecordThread reads each block straight from the HAL stream: StreamInHalHidl::read(buffer, bytes, size_t* read)
 // (StreamInHalAidl on newer firmware). It isn't exported, but frida finds it in the library's MiniDebugInfo symbols.
-// The stream doesn't say its format there, so vrfrida sends a table from dumpsys media.audio_flinger:
+// The stream doesn't say its format there, so rmhloader sends a table from dumpsys media.audio_flinger:
 // HAL buffer size -> [frame size, audio_format_t]. A block whose size isn't in it is left alone, and the mix never
 // touches more than the bytes the HAL actually returned.
 var BITS = { 1: 16, 3: 32, 4: 24, 5: 0 };   // AUDIO_FORMAT_PCM_16_BIT, PCM_32_BIT, PCM_8_24_BIT, PCM_FLOAT (0 = float)
