@@ -250,39 +250,23 @@ final class Widgets {
     }
 
     // ================================================================ logo
-    /** the launcher icon itself, duotoned in the scheme's primary, floating a little */
-    /** the app mark: the v in an M3 cookie shape (same as the launcher icon and the boot screen), turning and morphing slowly */
+    /** the app mark: the cherry-blossom R (same as the launcher icon and the boot screen); the blossom turns slowly, the R stays upright */
     static final class Logo extends View {
-        int container, ink;
         boolean animate;
         float speed = 1f;
-        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final android.graphics.Path shape = new android.graphics.Path(), v = new android.graphics.Path();
         final long t0 = T0;
 
         Logo(Context c, int container, int ink, boolean animate) {
             super(c);
-            this.container = container; this.ink = ink; this.animate = animate;
-            p.setStrokeCap(Paint.Cap.ROUND);
-            p.setStrokeJoin(Paint.Join.ROUND);
+            this.animate = animate;
         }
 
         @Override protected void onDraw(Canvas c) {
             float w = getWidth(), h = getHeight(), t = animate ? (System.currentTimeMillis() - t0) / 1000f * speed : 0;
-            float s = Math.min(w, h) / 2, cx = w / 2, cy = h / 2;
-            // cookie, breathing a little toward the flower
-            float k = animate ? 0.5f - 0.5f * (float) Math.cos(t * 0.8) : 0;
-            AppBgView.shapePath(shape, cx, cy, s, AppBgView.SHAPE_N[0], AppBgView.SHAPE_A[0], AppBgView.SHAPE_N[2], AppBgView.SHAPE_A[2], k, t * 12);
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(container);
-            c.drawPath(shape, p);
-            float m = s * 0.4f;
-            v.reset();
-            v.moveTo(cx - m, cy - m * 0.62f); v.lineTo(cx, cy + m * 0.72f); v.lineTo(cx + m, cy - m * 0.62f);
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(s * 0.17f);
-            p.setColor(ink);
-            c.drawPath(v, p);
+            float size = Math.min(w, h);
+            float breath = animate ? 0.955f + 0.045f * (float) Math.sin(t * 1.5) : 1f;
+            float s = size * breath;
+            Brand.drawLogo(c, (w - s) / 2, (h - s) / 2, s, animate ? t * 9f : 0f);
             if (animate && isShown()) postInvalidateDelayed(33);
         }
     }

@@ -73,7 +73,7 @@ final class BootView extends View {
     static float spring(float x) { x = Math.max(0, Math.min(1, x)); return x >= 1 ? 1 : 1 - (float) (Math.exp(-6.5 * x) * Math.cos(9.5 * x)); }
 
     /**
-     * Material: a shape springs in and keeps morphing (the M3 Expressive shapes), the v mark draws itself inside,
+     * Material: a shape springs in and keeps morphing (the M3 Expressive shapes), the blossom + R mark draws itself inside,
      * three small shapes orbit in, the title springs up letter by letter, a wavy progress bar. Exit: the shape grows
      * past the screen edges, then the whole screen fades so the app shows through
      */
@@ -117,15 +117,15 @@ final class BootView extends View {
         p.setColor(pc);
         c.drawPath(shape, p);
 
-        // the v mark draws itself in
-        float s = R * 0.36f * in;
-        mark.reset();
-        mark.moveTo(cx - s, cy - s * 0.62f); mark.lineTo(cx, cy + s * 0.72f); mark.lineTo(cx + s, cy - s * 0.62f);
+        // the blossom + R mark draws itself in
+        float q = R * 0.28f * in / 100f;
+        Brand.drawBlossom(c, cx, cy, 195f * q, t * 12f, Math.round(255 * (1 - exitGrow)));
+        mark.set(Brand.rAt(cx, cy, q));
         pm.setPath(mark, false);
         wave.reset();
         pm.getSegment(0, pm.getLength() * ease((t - 0.3f) / 0.6f), wave, true);
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(7 * d); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
-        p.setColor(a(onPc, 1 - exitGrow));
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(Brand.R_STROKE * q); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
+        p.setColor(a(0xFFFFFDFF, 1 - exitGrow));
         c.drawPath(wave, p);
         p.setStyle(Paint.Style.FILL);
 
@@ -278,15 +278,8 @@ final class BootView extends View {
             p.setColor(a(i % 2 == 0 ? primary : tertiary, 0.85f));
             c.drawCircle(px, py, (2.5f + (i % 3)) * d, p);
         }
-        // core: a "v" mark
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(5 * d);
-        p.setStrokeJoin(Paint.Join.ROUND);
-        p.setColor(a(onSurface, in));
-        float s = R * 0.28f;
-        android.graphics.Path v = new android.graphics.Path();
-        v.moveTo(cx - s, cy - s * 0.7f); v.lineTo(cx, cy + s * 0.8f); v.lineTo(cx + s, cy - s * 0.7f);
-        c.drawPath(v, p);
+        // core: the blossom + R mark
+        Brand.drawMini(c, cx, cy, R * 0.55f * in, t * 18f, 0xFFFFFDFF, Math.round(255 * in));
         p.setStyle(Paint.Style.FILL);
     }
 
